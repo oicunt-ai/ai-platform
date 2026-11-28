@@ -20,6 +20,9 @@ export interface ListMessagesQuery {
 
   /** Sort direction: 'asc' (chronological) or 'desc' (reverse chronological) */
   readonly order?: 'asc' | 'desc' | undefined;
+
+  /** Select bounded latest-first pagination while returning the page chronologically. */
+  readonly latest?: boolean | undefined;
 }
 
 export interface PurgeResult {

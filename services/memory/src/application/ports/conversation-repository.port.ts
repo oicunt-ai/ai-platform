@@ -26,6 +26,7 @@ export interface ConversationRepositoryPort {
     readonly conversations: readonly Conversation[];
     readonly total: number;
     readonly hasMore: boolean;
+    readonly nextCursor?: string | undefined;
   }>;
 
   updateConversation(

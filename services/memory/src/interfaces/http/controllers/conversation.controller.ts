@@ -19,6 +19,7 @@ import {
   sendErrorResponse,
   sendJsonResponse,
 } from '../middleware.js';
+import { parseConversationListPagination } from '../history-pagination.js';
 
 export interface ConversationControllerDependencies {
   readonly createConversationUseCase: CreateConversationUseCase;
@@ -94,15 +95,14 @@ export class ConversationController {
 
       const userId = queryParams.get('userId') ?? undefined;
       const status = (queryParams.get('status') as ConversationStatus | 'all') ?? undefined;
-      const limitStr = queryParams.get('limit');
-      const limit = limitStr ? Number.parseInt(limitStr, 10) : undefined;
+      const pagination = parseConversationListPagination(queryParams);
       const order = (queryParams.get('order') as 'asc' | 'desc') ?? undefined;
 
       const result = await this.deps.listConversationsUseCase.execute(
         {
           userId,
           status,
-          limit,
+          ...pagination,
           order,
         },
         {

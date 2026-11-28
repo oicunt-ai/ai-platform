@@ -24,6 +24,8 @@ export class ListMessagesUseCase {
   ): Promise<{
     readonly messages: readonly ConversationMessage[];
     readonly hasMore: boolean;
+    readonly page?:
+      { readonly limit: number; readonly nextBeforeSequence: number | null } | undefined;
   }> {
     if (!context.tenantId || context.tenantId.trim().length === 0) {
       throw new InvalidRequestError('Tenant ID is required');
@@ -52,16 +54,35 @@ export class ListMessagesUseCase {
       );
     }
 
+    if (query.latest && query.afterSequence !== undefined) {
+      throw new InvalidRequestError('Latest message pagination cannot use afterSequence');
+    }
+    const limit = query.limit ?? 50;
+    if (query.latest && (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)) {
+      throw new InvalidRequestError('Message page limit must be an integer between 1 and 100');
+    }
+
     const effectiveQuery: ListMessagesQuery = {
       ...query,
-      limit: Math.min(100, Math.max(1, query.limit ?? 50)),
+      limit: Math.min(100, Math.max(1, limit)),
     };
 
-    return this.repository.listMessages(
+    const result = await this.repository.listMessages(
       context.tenantId,
       conversationId,
       effectiveQuery,
       context.signal,
     );
+    if (!query.latest) return result;
+
+    const messages = [...result.messages].reverse();
+    return {
+      messages,
+      hasMore: result.hasMore,
+      page: {
+        limit,
+        nextBeforeSequence: result.hasMore ? (messages[0]?.sequenceNumber ?? null) : null,
+      },
+    };
   }
 }

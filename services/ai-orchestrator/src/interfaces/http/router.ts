@@ -4,6 +4,7 @@ import { extractRequestContext } from './context.js';
 import { sendLivenessResponse, sendReadinessResponse } from './health.js';
 import type { ChatController } from './controllers/chat.controller.js';
 import type { ResourcesController } from './controllers/resources.controller.js';
+import { decodeConversationId } from './history-pagination.js';
 
 export interface RouterDependencies {
   readonly chatController: ChatController;
@@ -99,7 +100,12 @@ export function createHttpRouter(
       /^\/internal\/v1\/orchestrator\/conversations\/([^/]+)\/messages$/,
     );
     if (method === 'GET' && messagesMatch?.[1]) {
-      await deps.resourcesController.messages(res, context, decodeURIComponent(messagesMatch[1]));
+      await deps.resourcesController.messages(
+        req,
+        res,
+        context,
+        decodeConversationId(messagesMatch[1]),
+      );
       return;
     }
 
@@ -111,7 +117,7 @@ export function createHttpRouter(
         req,
         res,
         context,
-        decodeURIComponent(conversationMatch[1]),
+        decodeConversationId(conversationMatch[1]),
       );
       return;
     }

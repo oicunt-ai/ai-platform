@@ -3,6 +3,7 @@ import type { ModelRegistryPort } from '../../../application/ports/model-registr
 import type { MemoryCallContext, MemoryPort } from '../../../application/ports/memory.port.js';
 import type { RequestContext } from '../context.js';
 import { parseJsonBody, sendErrorResponse, sendJsonResponse } from '../middleware.js';
+import { parseConversationListQuery, parseMessageListQuery } from '../history-pagination.js';
 
 export class ResourcesController {
   constructor(
@@ -45,7 +46,15 @@ export class ResourcesController {
         return;
       }
       if (!this.memory.listConversations) throw new Error('Conversation listing unavailable');
-      sendJsonResponse(res, 200, await this.memory.listConversations(callContext), context);
+      const pagination = parseConversationListQuery(
+        new URL(req.url ?? '/', 'http://localhost').searchParams,
+      );
+      sendJsonResponse(
+        res,
+        200,
+        await this.memory.listConversations(callContext, pagination),
+        context,
+      );
     } catch (error) {
       sendErrorResponse(res, error, context);
     }
@@ -86,16 +95,24 @@ export class ResourcesController {
   }
 
   async messages(
+    req: IncomingMessage,
     res: ServerResponse,
     context: RequestContext,
     conversationId: string,
   ): Promise<void> {
     try {
       if (!this.memory.listMessages) throw new Error('Message listing unavailable');
+      const pagination = parseMessageListQuery(
+        new URL(req.url ?? '/', 'http://localhost').searchParams,
+      );
       sendJsonResponse(
         res,
         200,
-        await this.memory.listMessages(conversationId, this.memoryContext(context)),
+        await this.memory.listMessages(
+          conversationId,
+          this.memoryContext(context),
+          pagination ?? {},
+        ),
         context,
       );
     } catch (error) {

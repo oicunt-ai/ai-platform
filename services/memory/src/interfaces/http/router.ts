@@ -7,6 +7,7 @@ import type { ContextController } from './controllers/context.controller.js';
 import type { PurgeController } from './controllers/purge.controller.js';
 import { handleLiveness, handleReadiness, type HealthCheckOptions } from './health.js';
 import { sendErrorResponse } from './middleware.js';
+import { decodeConversationId } from './history-pagination.js';
 
 export interface HttpRouterDependencies {
   readonly conversationController: ConversationController;
@@ -68,7 +69,7 @@ export function createHttpRouter(deps: HttpRouterDependencies) {
       // /internal/v1/memory/conversations/:id/context
       const contextMatch = path.match(/^\/internal\/v1\/memory\/conversations\/([^/]+)\/context$/);
       if (contextMatch) {
-        const conversationId = decodeURIComponent(contextMatch[1]!);
+        const conversationId = decodeConversationId(contextMatch[1]!);
         if (method === 'POST') {
           await deps.contextController.handleGetContext(req, res, context, conversationId);
           return;
@@ -83,7 +84,7 @@ export function createHttpRouter(deps: HttpRouterDependencies) {
         /^\/internal\/v1\/memory\/conversations\/([^/]+)\/messages$/,
       );
       if (messagesMatch) {
-        const conversationId = decodeURIComponent(messagesMatch[1]!);
+        const conversationId = decodeConversationId(messagesMatch[1]!);
         if (method === 'POST') {
           await deps.messageController.handleAppend(req, res, context, conversationId);
           return;
@@ -106,7 +107,7 @@ export function createHttpRouter(deps: HttpRouterDependencies) {
       // /internal/v1/memory/conversations/:id
       const convMatch = path.match(/^\/internal\/v1\/memory\/conversations\/([^/]+)$/);
       if (convMatch) {
-        const conversationId = decodeURIComponent(convMatch[1]!);
+        const conversationId = decodeConversationId(convMatch[1]!);
         if (method === 'GET') {
           await deps.conversationController.handleGet(req, res, context, conversationId);
           return;

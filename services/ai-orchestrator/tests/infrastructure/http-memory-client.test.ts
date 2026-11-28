@@ -134,6 +134,25 @@ describe('Infrastructure - HttpMemoryClient', () => {
     });
   });
 
+  it('forwards only typed history pagination parameters and preserves trusted identity headers', async () => {
+    const client = new HttpMemoryClient({ baseUrl, internalToken: 'test-token' });
+    await client.listConversations(testContext, { limit: 25, cursor: 'eyJ2IjoxfQ' });
+    expect(lastRequest?.url).toBe('/internal/v1/memory/conversations?limit=25&cursor=eyJ2IjoxfQ');
+    expect(lastRequest?.headers['x-tenant-id']).toBe('tenant-abc');
+    expect(lastRequest?.headers['x-user-id']).toBe('user-123');
+
+    await client.listMessages('conv-100', testContext, {
+      latest: true,
+      limit: 10,
+      beforeSequence: 101,
+    });
+    expect(lastRequest?.url).toBe(
+      '/internal/v1/memory/conversations/conv-100/messages?latest=true&limit=10&beforeSequence=101',
+    );
+    expect(lastRequest?.headers['x-tenant-id']).toBe('tenant-abc');
+    expect(lastRequest?.headers['x-user-id']).toBe('user-123');
+  });
+
   it('maps 400/404/410 errors into InvalidRequestError', async () => {
     responseStatus = 404;
     responseBody = {

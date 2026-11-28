@@ -61,18 +61,26 @@ class RecordingMemory extends FakeMemory {
 
   public async listConversations(
     context: MemoryCallContext,
-    _signal?: AbortSignal,
+    options?: { readonly limit?: number | undefined; readonly cursor?: string | undefined },
   ): Promise<unknown> {
-    this.resourceCalls.push({ context: { ...context } });
+    this.resourceCalls.push({ context: { ...context }, ...(options ? { body: options } : {}) });
     return { conversations: [], total: 0, hasMore: false };
   }
 
   public async listMessages(
     conversationId: string,
     context: MemoryCallContext,
-    _signal?: AbortSignal,
+    options?: {
+      readonly latest?: boolean | undefined;
+      readonly limit?: number | undefined;
+      readonly beforeSequence?: number | undefined;
+    },
   ): Promise<unknown> {
-    this.resourceCalls.push({ context: { ...context }, conversationId });
+    this.resourceCalls.push({
+      context: { ...context },
+      conversationId,
+      ...(options ? { body: options } : {}),
+    });
     return { messages: [], hasMore: false };
   }
 
@@ -264,6 +272,40 @@ describe('HTTP Interfaces - Resource Proxy Signed Context', () => {
     expect(forwarded?.tenantId).toBe('tnt_proxy');
     expect(forwarded?.userId).toBe('usr_proxy');
     expect(forwarded?.correlationId).toBe('corr-proxy-3');
+  });
+
+  it('validates and forwards normalized pagination without accepting caller identity query fields', async () => {
+    const listResponse = await fetch(`${baseUrl}/internal/v1/orchestrator/conversations?limit=25`, {
+      headers: signedHeaders({ tenantId: 'tnt_proxy', userId: 'usr_proxy' }),
+    });
+    expect(listResponse.status).toBe(200);
+    expect(memory.resourceCalls[0]?.body).toEqual({ limit: 25 });
+
+    memory.resourceCalls = [];
+    const messagesResponse = await fetch(
+      `${baseUrl}/internal/v1/orchestrator/conversations/conv_123/messages?latest=true&beforeSequence=51&limit=25`,
+      { headers: signedHeaders({ tenantId: 'tnt_proxy', userId: 'usr_proxy' }) },
+    );
+    expect(messagesResponse.status).toBe(200);
+    expect(memory.resourceCalls[0]?.body).toEqual({
+      latest: true,
+      limit: 25,
+      beforeSequence: 51,
+    });
+
+    memory.resourceCalls = [];
+    const invalid = await fetch(`${baseUrl}/internal/v1/orchestrator/conversations?limit=101`, {
+      headers: signedHeaders({ tenantId: 'tnt_proxy', userId: 'usr_proxy' }),
+    });
+    expect(invalid.status).toBe(400);
+    expect(memory.resourceCalls).toHaveLength(0);
+
+    const identityOverride = await fetch(
+      `${baseUrl}/internal/v1/orchestrator/conversations?userId=usr_other`,
+      { headers: signedHeaders({ tenantId: 'tnt_proxy', userId: 'usr_proxy' }) },
+    );
+    expect(identityOverride.status).toBe(400);
+    expect(memory.resourceCalls).toHaveLength(0);
   });
 
   it('forwards tenant/user context on conversation rename', async () => {

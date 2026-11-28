@@ -329,6 +329,150 @@ describe('HTTP Interfaces - Memory Service API', () => {
       expect(listBody2.data.messages[0]?.sequenceNumber).toBe(2);
       expect(listBody2.data.hasMore).toBe(false);
     });
+
+    it('returns latest messages chronologically and follows the exclusive cursor after new appends', async () => {
+      const created = await fetch(`${baseUrl}/internal/v1/memory/conversations`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ title: 'Long history' }),
+      });
+      const convId = ((await created.json()) as ApiSuccessResponse<Conversation>).data.id;
+      await fetch(`${baseUrl}/internal/v1/memory/conversations/${convId}/messages`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({
+          turnId: 'turn-long',
+          messages: Array.from({ length: 55 }, (_, index) => ({
+            role: 'user',
+            content: `message-${index + 1}`,
+            metadata: { index: index + 1 },
+          })),
+        }),
+      });
+
+      const latestResponse = await fetch(
+        `${baseUrl}/internal/v1/memory/conversations/${convId}/messages?latest=true&limit=50`,
+        { headers: authHeaders() },
+      );
+      const latest = (await latestResponse.json()) as ApiSuccessResponse<{
+        messages: Array<{ sequenceNumber: number; metadata: Record<string, unknown> }>;
+        hasMore: boolean;
+        page: { limit: number; nextBeforeSequence: number | null };
+      }>;
+      expect(latestResponse.status).toBe(200);
+      expect(latest.data.messages[0]?.sequenceNumber).toBe(6);
+      expect(latest.data.messages.at(-1)?.sequenceNumber).toBe(55);
+      expect(latest.data.messages[0]?.metadata).toEqual({ index: 6 });
+      expect(latest.data.page).toEqual({ limit: 50, nextBeforeSequence: 6 });
+      expect(latest.data.hasMore).toBe(true);
+
+      await fetch(`${baseUrl}/internal/v1/memory/conversations/${convId}/messages`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({
+          turnId: 'turn-new',
+          messages: [{ role: 'assistant', content: 'new' }],
+        }),
+      });
+      const earlierResponse = await fetch(
+        `${baseUrl}/internal/v1/memory/conversations/${convId}/messages?latest=true&beforeSequence=6&limit=50`,
+        { headers: authHeaders() },
+      );
+      const earlier = (await earlierResponse.json()) as ApiSuccessResponse<{
+        messages: Array<{ sequenceNumber: number }>;
+        hasMore: boolean;
+        page: { nextBeforeSequence: number | null };
+      }>;
+      expect(earlier.data.messages.map((message) => message.sequenceNumber)).toEqual([
+        1, 2, 3, 4, 5,
+      ]);
+      expect(earlier.data.hasMore).toBe(false);
+      expect(earlier.data.page.nextBeforeSequence).toBeNull();
+    });
+
+    it('rejects malformed latest-page parameters and denies another user history', async () => {
+      const created = await fetch(`${baseUrl}/internal/v1/memory/conversations`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ title: 'Private history' }),
+      });
+      const convId = ((await created.json()) as ApiSuccessResponse<Conversation>).data.id;
+
+      for (const suffix of [
+        '?latest=false',
+        '?latest=true&limit=0',
+        '?latest=true&beforeSequence=2.5',
+        '?latest=true&latest=true',
+      ]) {
+        const invalid = await fetch(
+          `${baseUrl}/internal/v1/memory/conversations/${convId}/messages${suffix}`,
+          { headers: authHeaders() },
+        );
+        expect(invalid.status).toBe(400);
+      }
+
+      const denied = await fetch(
+        `${baseUrl}/internal/v1/memory/conversations/${convId}/messages?latest=true`,
+        { headers: { ...authHeaders(), 'X-User-Id': 'user-b' } },
+      );
+      expect(denied.status).toBe(403);
+
+      const invalidId = await fetch(
+        `${baseUrl}/internal/v1/memory/conversations/conv%2Fother/messages?latest=true`,
+        { headers: authHeaders() },
+      );
+      expect(invalidId.status).toBe(400);
+    });
+  });
+
+  it('paginates more than 20 conversations and ignores client userId in favor of trusted identity', async () => {
+    for (let index = 0; index < 23; index += 1) {
+      const created = await fetch(`${baseUrl}/internal/v1/memory/conversations`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ title: `Chat ${index}` }),
+      });
+      expect(created.status).toBe(201);
+    }
+    await fetch(`${baseUrl}/internal/v1/memory/conversations`, {
+      method: 'POST',
+      headers: { ...authHeaders(), 'X-User-Id': 'user-b' },
+      body: JSON.stringify({ title: 'Other user' }),
+    });
+
+    const firstResponse = await fetch(
+      `${baseUrl}/internal/v1/memory/conversations?limit=20&userId=user-b`,
+      { headers: authHeaders() },
+    );
+    const first = (await firstResponse.json()) as ApiSuccessResponse<{
+      conversations: Array<{ id: string }>;
+      total: number;
+      hasMore: boolean;
+      page: { nextCursor: string | null };
+    }>;
+    expect(first.data.conversations).toHaveLength(20);
+    expect(first.data.total).toBe(23);
+    expect(first.data.hasMore).toBe(true);
+    expect(first.data.page.nextCursor).toBeTruthy();
+
+    const secondResponse = await fetch(
+      `${baseUrl}/internal/v1/memory/conversations?cursor=${encodeURIComponent(first.data.page.nextCursor!)}`,
+      { headers: authHeaders() },
+    );
+    const second = (await secondResponse.json()) as ApiSuccessResponse<{
+      conversations: Array<{ id: string }>;
+      total: number;
+      hasMore: boolean;
+      page: { nextCursor: string | null };
+    }>;
+    expect(second.data.conversations).toHaveLength(3);
+    expect(second.data.total).toBe(23);
+    expect(second.data.hasMore).toBe(false);
+    expect(second.data.page.nextCursor).toBeNull();
+    expect(
+      new Set([...first.data.conversations, ...second.data.conversations].map((item) => item.id))
+        .size,
+    ).toBe(23);
   });
 
   describe('Bounded Context Retrieval Endpoint', () => {

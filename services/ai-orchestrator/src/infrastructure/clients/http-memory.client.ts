@@ -39,18 +39,34 @@ export class HttpMemoryClient implements MemoryPort {
 
   public async listConversations(
     context: MemoryCallContext,
+    options: { readonly limit?: number | undefined; readonly cursor?: string | undefined } = {},
     signal?: AbortSignal,
   ): Promise<unknown> {
-    return this.requestJson('/internal/v1/memory/conversations', 'GET', context, undefined, signal);
+    const query = new URLSearchParams();
+    if (options.limit !== undefined) query.set('limit', String(options.limit));
+    if (options.cursor !== undefined) query.set('cursor', options.cursor);
+    const path = `/internal/v1/memory/conversations${query.size ? `?${query}` : ''}`;
+    return this.requestJson(path, 'GET', context, undefined, signal);
   }
 
   public async listMessages(
     conversationId: string,
     context: MemoryCallContext,
+    options: {
+      readonly latest?: boolean | undefined;
+      readonly limit?: number | undefined;
+      readonly beforeSequence?: number | undefined;
+    } = {},
     signal?: AbortSignal,
   ): Promise<unknown> {
+    const query = new URLSearchParams();
+    if (options.latest) query.set('latest', 'true');
+    if (options.limit !== undefined) query.set('limit', String(options.limit));
+    if (options.beforeSequence !== undefined) {
+      query.set('beforeSequence', String(options.beforeSequence));
+    }
     return this.requestJson(
-      `/internal/v1/memory/conversations/${encodeURIComponent(conversationId)}/messages`,
+      `/internal/v1/memory/conversations/${encodeURIComponent(conversationId)}/messages${query.size ? `?${query}` : ''}`,
       'GET',
       context,
       undefined,

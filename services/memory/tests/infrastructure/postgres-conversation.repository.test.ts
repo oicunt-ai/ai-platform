@@ -190,3 +190,110 @@ describe('PostgresConversationRepository.updateConversation', () => {
     expect(fromPostgres.metadata).toEqual(fromMemory.metadata);
   });
 });
+
+describe('PostgresConversationRepository history pagination', () => {
+  it('uses a tenant-scoped tuple boundary, deterministic tie-break and bounded extra-row query', async () => {
+    const queries: RecordedQuery[] = [];
+    const db = {
+      async query(text: string, params: readonly unknown[] = []) {
+        queries.push({ text, params: [...params] });
+        if (text.includes('COUNT(*)')) {
+          return { rows: [{ count: '3' }], rowCount: 1, command: 'SELECT', oid: 0, fields: [] };
+        }
+        return {
+          rows: [
+            {
+              ...conversationRow({ id: 'conv_c' }),
+              pagination_updated_at: '2026-11-28T12:00:00.000000Z',
+            },
+            {
+              ...conversationRow({ id: 'conv_b' }),
+              pagination_updated_at: '2026-11-28T12:00:00.000000Z',
+            },
+            {
+              ...conversationRow({ id: 'conv_a' }),
+              pagination_updated_at: '2026-11-28T12:00:00.000000Z',
+            },
+          ],
+          rowCount: 3,
+          command: 'SELECT',
+          oid: 0,
+          fields: [],
+        };
+      },
+    };
+    const page = await new PostgresConversationRepository(
+      db as unknown as DatabasePool,
+    ).listConversations('tenant-1', { userId: 'user-1', limit: 2 });
+    const listQuery = queries[1]!;
+    expect(listQuery.text).toContain('tenant_id = $1');
+    expect(listQuery.text).toContain('user_id = $2');
+    expect(listQuery.text).toContain('ORDER BY updated_at DESC, id DESC');
+    expect(listQuery.text).toContain('LIMIT $3');
+    expect(listQuery.params).toEqual(['tenant-1', 'user-1', 3]);
+    expect(page.conversations.map((item) => item.id)).toEqual(['conv_c', 'conv_b']);
+    expect(page.hasMore).toBe(true);
+    expect(page.nextCursor).toBeTruthy();
+
+    queries.length = 0;
+    const cursorPageDb = {
+      async query(text: string, params: readonly unknown[] = []) {
+        queries.push({ text, params: [...params] });
+        if (text.includes('COUNT(*)')) {
+          return { rows: [{ count: '3' }], rowCount: 1, command: 'SELECT', oid: 0, fields: [] };
+        }
+        return { rows: [], rowCount: 0, command: 'SELECT', oid: 0, fields: [] };
+      },
+    };
+    await new PostgresConversationRepository(
+      cursorPageDb as unknown as DatabasePool,
+    ).listConversations('tenant-1', { userId: 'user-1', limit: 2, cursor: page.nextCursor });
+    expect(queries[1]?.text).toContain('(updated_at, id) < ($3::timestamptz, $4)');
+    expect(queries[1]?.params.slice(0, 4)).toEqual([
+      'tenant-1',
+      'user-1',
+      '2026-11-28T12:00:00.000000Z',
+      'conv_b',
+    ]);
+    expect(queries[1]?.params.at(-1)).toBe(3);
+  });
+
+  it('filters latest messages by tenant and conversation before applying the exclusive sequence boundary', async () => {
+    const queries: RecordedQuery[] = [];
+    const db = {
+      async query(text: string, params: readonly unknown[] = []) {
+        queries.push({ text, params: [...params] });
+        return {
+          rows: [10, 7, 2].map((sequence) => ({
+            id: `msg_${sequence}`,
+            conversation_id: 'conv_1',
+            tenant_id: 'tenant-1',
+            turn_id: `turn_${sequence}`,
+            turn_ordinal: 0,
+            sequence_number: sequence,
+            role: 'user',
+            content: `message ${sequence}`,
+            name: null,
+            token_estimate: 2,
+            metadata: { sequence },
+            created_at: new Date('2026-11-28T12:00:00Z'),
+          })),
+          rowCount: 3,
+          command: 'SELECT',
+          oid: 0,
+          fields: [],
+        };
+      },
+    };
+    const result = await new PostgresConversationRepository(
+      db as unknown as DatabasePool,
+    ).listMessages('tenant-1', 'conv_1', { latest: true, beforeSequence: 11, limit: 2 });
+    expect(queries[0]?.text).toContain('conversation_id = $1');
+    expect(queries[0]?.text).toContain('tenant_id = $2');
+    expect(queries[0]?.text).toContain('sequence_number < $3');
+    expect(queries[0]?.text).toContain('ORDER BY sequence_number DESC');
+    expect(queries[0]?.params).toEqual(['conv_1', 'tenant-1', 11, 3]);
+    expect(result.messages.map((item) => item.sequenceNumber)).toEqual([10, 7]);
+    expect(result.hasMore).toBe(true);
+  });
+});

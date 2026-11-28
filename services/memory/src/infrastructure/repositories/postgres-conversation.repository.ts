@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { decodeConversationCursor, encodeConversationCursor } from '../../domain/index.js';
 import type {
   Conversation,
   ConversationMessage,
@@ -28,6 +29,7 @@ interface ConversationRow {
   total_tokens_estimate: number;
   created_at: Date;
   updated_at: Date;
+  pagination_updated_at?: string | undefined;
   last_message_at: Date | null;
   retention_expires_at: Date | null;
   deleted_at: Date | null;
@@ -174,19 +176,19 @@ export class PostgresConversationRepository implements ConversationRepositoryPor
     readonly conversations: readonly Conversation[];
     readonly total: number;
     readonly hasMore: boolean;
+    readonly nextCursor?: string | undefined;
   }> {
     const limit = options?.limit ?? 20;
     const conditions = ['tenant_id = $1'];
     const params: unknown[] = [tenantId];
-    let pIndex = 2;
 
     if (options?.userId) {
-      conditions.push(`user_id = $${pIndex++}`);
+      conditions.push(`user_id = $${params.length + 1}`);
       params.push(options.userId);
     }
 
     if (options?.status && options.status !== 'all') {
-      conditions.push(`status = $${pIndex++}`);
+      conditions.push(`status = $${params.length + 1}`);
       params.push(options.status);
     } else if (!options?.status) {
       // Default: exclude soft-deleted conversations
@@ -203,16 +205,29 @@ export class PostgresConversationRepository implements ConversationRepositoryPor
     );
     const total = Number.parseInt(countRes.rows[0]?.count ?? '0', 10);
 
+    const paginated =
+      options?.cursor !== undefined || (options?.limit !== undefined && options.order !== 'asc');
     const order = options?.order === 'asc' ? 'ASC' : 'DESC';
+    const pageConditions = [...conditions];
+    const pageParams = [...params];
+    let pageIndex = pageParams.length + 1;
+    if (options?.cursor) {
+      const cursor = decodeConversationCursor(options.cursor);
+      pageConditions.push(`(updated_at, id) < ($${pageIndex++}::timestamptz, $${pageIndex++})`);
+      pageParams.push(cursor.updatedAt, cursor.id);
+    }
+    const projection = paginated
+      ? `*, to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS pagination_updated_at`
+      : '*';
     const listSql = `
-      SELECT * FROM oicunt_memory.conversations
-      WHERE ${whereClause}
-      ORDER BY updated_at ${order}
-      LIMIT $${pIndex};
+      SELECT ${projection} FROM oicunt_memory.conversations
+      WHERE ${pageConditions.join(' AND ')}
+      ORDER BY updated_at ${order}${paginated ? `, id ${order}` : ''}
+      LIMIT $${pageIndex};
     `;
-    params.push(limit + 1);
+    pageParams.push(limit + 1);
 
-    const result = await this.db.query<ConversationRow>(listSql, params, { signal });
+    const result = await this.db.query<ConversationRow>(listSql, pageParams, { signal });
     const hasMore = result.rows.length > limit;
     const rows = hasMore ? result.rows.slice(0, limit) : result.rows;
 
@@ -220,6 +235,14 @@ export class PostgresConversationRepository implements ConversationRepositoryPor
       conversations: rows.map(mapConversation),
       total,
       hasMore,
+      ...(paginated && hasMore && options?.order !== 'asc' && rows.at(-1)?.pagination_updated_at
+        ? {
+            nextCursor: encodeConversationCursor(
+              rows.at(-1)!.pagination_updated_at!,
+              rows.at(-1)!.id,
+            ),
+          }
+        : {}),
     };
   }
 
@@ -449,7 +472,7 @@ export class PostgresConversationRepository implements ConversationRepositoryPor
     readonly hasMore: boolean;
   }> {
     const limit = query?.limit ?? 50;
-    const order = query?.order === 'desc' ? 'DESC' : 'ASC';
+    const order = query?.latest || query?.order === 'desc' ? 'DESC' : 'ASC';
 
     const conditions = ['conversation_id = $1', 'tenant_id = $2'];
     const params: unknown[] = [conversationId, tenantId];

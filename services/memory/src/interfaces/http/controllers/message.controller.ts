@@ -12,6 +12,7 @@ import {
   sendErrorResponse,
   sendJsonResponse,
 } from '../middleware.js';
+import { parseLatestMessagePagination } from '../history-pagination.js';
 
 export interface MessageControllerDependencies {
   readonly appendMessagesUseCase: AppendMessagesUseCase;
@@ -58,14 +59,22 @@ export class MessageController {
       checkDeadline(context);
       const tenantId = validateTenantHeader(context);
 
+      const pagination = parseLatestMessagePagination(queryParams);
       const afterSeqStr = queryParams.get('afterSequence');
       const beforeSeqStr = queryParams.get('beforeSequence');
       const limitStr = queryParams.get('limit');
       const order = (queryParams.get('order') as 'asc' | 'desc') ?? undefined;
-
       const afterSequence = afterSeqStr ? Number.parseInt(afterSeqStr, 10) : undefined;
-      const beforeSequence = beforeSeqStr ? Number.parseInt(beforeSeqStr, 10) : undefined;
-      const limit = limitStr ? Number.parseInt(limitStr, 10) : undefined;
+      const beforeSequence = pagination.latest
+        ? pagination.beforeSequence
+        : beforeSeqStr
+          ? Number.parseInt(beforeSeqStr, 10)
+          : undefined;
+      const limit = pagination.latest
+        ? pagination.limit
+        : limitStr
+          ? Number.parseInt(limitStr, 10)
+          : undefined;
 
       const result = await this.deps.listMessagesUseCase.execute(
         conversationId,
@@ -74,6 +83,7 @@ export class MessageController {
           beforeSequence,
           limit,
           order,
+          latest: pagination.latest,
         },
         {
           tenantId,

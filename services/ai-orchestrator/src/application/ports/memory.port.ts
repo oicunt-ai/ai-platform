@@ -55,12 +55,18 @@ export interface MemoryPort {
 
   listConversations?(
     context: MemoryCallContext,
+    options?: { readonly limit?: number | undefined; readonly cursor?: string | undefined },
     signal?: AbortSignal | undefined,
   ): Promise<unknown>;
 
   listMessages?(
     conversationId: string,
     context: MemoryCallContext,
+    options?: {
+      readonly latest?: boolean | undefined;
+      readonly limit?: number | undefined;
+      readonly beforeSequence?: number | undefined;
+    },
     signal?: AbortSignal | undefined,
   ): Promise<unknown>;
 

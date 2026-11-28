@@ -1,4 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import {
+  decodeConversationCursor,
+  encodeConversationCursor,
+  normalizeConversationTimestamp,
+} from '../../domain/index.js';
 import type {
   Conversation,
   ConversationMessage,
@@ -49,9 +54,14 @@ export class InMemoryConversationRepository implements ConversationRepositoryPor
     readonly conversations: readonly Conversation[];
     readonly total: number;
     readonly hasMore: boolean;
+    readonly nextCursor?: string | undefined;
   }> {
     const limit = options?.limit ?? 20;
-    const all = Array.from(this.conversations.values()).filter((c) => {
+    const paginated =
+      options?.cursor !== undefined || (options?.limit !== undefined && options.order !== 'asc');
+    const cursor = options?.cursor ? decodeConversationCursor(options.cursor) : undefined;
+    const cursorUpdatedAt = cursor ? normalizeConversationTimestamp(cursor.updatedAt) : undefined;
+    const eligible = Array.from(this.conversations.values()).filter((c) => {
       if (c.tenantId !== tenantId) {
         return false;
       }
@@ -62,25 +72,35 @@ export class InMemoryConversationRepository implements ConversationRepositoryPor
         return c.status === options.status;
       }
       if (!options?.status) {
-        return c.status !== 'deleted';
+        if (c.status === 'deleted') return false;
       }
       return true;
+    });
+
+    const total = eligible.length;
+    const all = eligible.filter((c) => {
+      if (!cursor || cursorUpdatedAt === undefined) return true;
+      const updatedAt = normalizeConversationTimestamp(c.updatedAt);
+      return updatedAt < cursorUpdatedAt || (updatedAt === cursorUpdatedAt && c.id < cursor.id);
     });
 
     const order = options?.order ?? 'desc';
     all.sort((a, b) => {
       const cmp = a.updatedAt.localeCompare(b.updatedAt);
-      return order === 'asc' ? cmp : -cmp;
+      const stableCmp = cmp || a.id.localeCompare(b.id);
+      return order === 'asc' ? stableCmp : -stableCmp;
     });
 
-    const total = all.length;
-    const hasMore = total > limit;
+    const hasMore = all.length > limit;
     const slice = all.slice(0, limit);
 
     return {
       conversations: slice.map((c) => ({ ...c })),
       total,
       hasMore,
+      ...(paginated && hasMore && order !== 'asc' && slice.at(-1)
+        ? { nextCursor: encodeConversationCursor(slice.at(-1)!.updatedAt, slice.at(-1)!.id) }
+        : {}),
     };
   }
 
@@ -282,7 +302,7 @@ export class InMemoryConversationRepository implements ConversationRepositoryPor
     readonly hasMore: boolean;
   }> {
     const limit = query?.limit ?? 50;
-    const order = query?.order ?? 'asc';
+    const order = query?.latest ? 'desc' : (query?.order ?? 'asc');
 
     const msgs = Array.from(this.messages.values()).filter((m) => {
       if (m.conversationId !== conversationId || m.tenantId !== tenantId) {
