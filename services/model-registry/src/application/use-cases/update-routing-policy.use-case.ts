@@ -3,6 +3,7 @@ import type { RoutingPolicyData } from '../../domain/types.js';
 import type { ModelRepositoryPort } from '../ports/model-repository.port.js';
 import type { AuditRepositoryPort } from '../ports/audit-repository.port.js';
 import type { ModelCachePort } from '../ports/model-cache.port.js';
+import type { UnitOfWorkPort } from '../ports/unit-of-work.port.js';
 import { AuditEvent, ModelNotFoundError, RoutingPolicy } from '../../domain/index.js';
 
 export class UpdateRoutingPolicyUseCase {
@@ -10,6 +11,7 @@ export class UpdateRoutingPolicyUseCase {
     private readonly modelRepository: ModelRepositoryPort,
     private readonly auditRepository: AuditRepositoryPort,
     private readonly cache: ModelCachePort,
+    private readonly unitOfWork: UnitOfWorkPort,
   ) {}
 
   public async execute(dto: UpdateRoutingPolicyDto): Promise<RoutingPolicyData> {
@@ -33,8 +35,6 @@ export class UpdateRoutingPolicyUseCase {
     model.updateRoutingPolicy(newPolicy);
     model.incrementVersionLock();
 
-    await this.modelRepository.save(model, expectedVersionLock);
-
     const auditEvent = new AuditEvent({
       entityType: 'routing_policy',
       entityId: `${model.id}:${newPolicy.id}`,
@@ -46,7 +46,13 @@ export class UpdateRoutingPolicyUseCase {
       afterState: newPolicy.toJSON() as unknown as Record<string, unknown>,
     });
 
-    await this.auditRepository.append(auditEvent);
+    // The policy row and its audit record commit together: an audit failure
+    // rolls the policy update back instead of leaving an unaudited mutation.
+    await this.unitOfWork.run(async () => {
+      await this.modelRepository.save(model, expectedVersionLock);
+      await this.auditRepository.append(auditEvent);
+    });
+
     await this.cache.invalidateModel(model.id);
 
     return newPolicy.toJSON();

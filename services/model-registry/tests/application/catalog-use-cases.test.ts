@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { InMemoryModelRepository } from '../../src/infrastructure/repositories/in-memory-model.repository.js';
 import { InMemoryAuditRepository } from '../../src/infrastructure/repositories/in-memory-audit.repository.js';
 import { InMemoryModelCache } from '../../src/infrastructure/cache/in-memory-model-cache.js';
+import { PassthroughUnitOfWork } from '../../src/infrastructure/database/unit-of-work.js';
 import {
   CreateCanonicalModelUseCase,
   CreateModelTargetUseCase,
@@ -174,7 +175,12 @@ describe('Catalog Management Use Cases & Audit Trail', () => {
       correlationId: 'trace-1',
     });
 
-    const updatePolicy = new UpdateRoutingPolicyUseCase(modelRepo, auditRepo, cache);
+    const updatePolicy = new UpdateRoutingPolicyUseCase(
+      modelRepo,
+      auditRepo,
+      cache,
+      new PassthroughUnitOfWork(),
+    );
     await updatePolicy.execute({
       canonicalModelId: 'oicunt.model.catalog-alpha',
       strategy: 'weighted-round-robin',

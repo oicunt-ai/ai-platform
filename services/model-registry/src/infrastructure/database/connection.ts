@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg';
 
 export interface DatabasePoolConfig {
@@ -14,6 +15,13 @@ export interface DatabasePoolConfig {
 
 export class DatabasePool {
   private readonly pool: Pool;
+  /**
+   * Ambient transaction client. When a unit of work runs inside
+   * `withTransaction`, every `query()` on this pool (including queries issued
+   * by repositories) uses the same client so that multiple repository writes
+   * share one transaction.
+   */
+  private readonly transactionClient = new AsyncLocalStorage<PoolClient>();
 
   constructor(config: DatabasePoolConfig = {}) {
     this.pool = new Pool({
@@ -39,6 +47,10 @@ export class DatabasePool {
     text: string,
     params?: unknown[],
   ): Promise<QueryResult<R>> {
+    const ambientClient = this.transactionClient.getStore();
+    if (ambientClient) {
+      return ambientClient.query<R>(text, params);
+    }
     return this.pool.query<R>(text, params);
   }
 
@@ -46,11 +58,21 @@ export class DatabasePool {
     return this.pool.connect();
   }
 
+  /**
+   * Runs `fn` in a transaction. Nested calls join the ambient transaction
+   * instead of opening a second one, so a unit of work can safely call
+   * repository methods that also use `withTransaction`.
+   */
   public async withTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+    const ambientClient = this.transactionClient.getStore();
+    if (ambientClient) {
+      return fn(ambientClient);
+    }
+
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      const result = await fn(client);
+      const result = await this.transactionClient.run(client, () => fn(client));
       await client.query('COMMIT');
       return result;
     } catch (error) {

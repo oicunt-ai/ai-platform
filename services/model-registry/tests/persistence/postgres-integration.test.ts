@@ -1,8 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { setupTestPostgres, type TestPostgresInstance } from './postgres-test-helper.js';
 import { DatabaseMigrator } from '../../src/infrastructure/database/migrator.js';
+import { PostgresUnitOfWork } from '../../src/infrastructure/database/unit-of-work.js';
 import { PostgresModelRepository } from '../../src/infrastructure/repositories/postgres-model.repository.js';
 import { PostgresAuditRepository } from '../../src/infrastructure/repositories/postgres-audit.repository.js';
+import { InMemoryModelCache } from '../../src/infrastructure/cache/in-memory-model-cache.js';
+import { UpdateRoutingPolicyUseCase } from '../../src/application/use-cases/index.js';
+import type { AuditRepositoryPort } from '../../src/application/ports/audit-repository.port.js';
 import {
   CanonicalModel,
   ModelVersion,
@@ -45,6 +49,7 @@ describe('Real PostgreSQL Integration Test Suite', () => {
     const result1 = await migrator.runMigrations();
     expect(result1.applied).toContain('001_initial_schema.sql');
     expect(result1.applied).toContain('002_add_model_family.sql');
+    expect(result1.applied).toContain('003_widen_audit_entity_id.sql');
     expect(result1.alreadyApplied).toHaveLength(0);
 
     // Run migrations second time (idempotency check)
@@ -52,6 +57,7 @@ describe('Real PostgreSQL Integration Test Suite', () => {
     expect(result2.applied).toHaveLength(0);
     expect(result2.alreadyApplied).toContain('001_initial_schema.sql');
     expect(result2.alreadyApplied).toContain('002_add_model_family.sql');
+    expect(result2.alreadyApplied).toContain('003_widen_audit_entity_id.sql');
 
     // Verify tables exist in PostgreSQL information_schema
     const tablesRes = await instance.pool.query<{ table_name: string }>(
@@ -65,6 +71,16 @@ describe('Real PostgreSQL Integration Test Suite', () => {
     expect(tableNames).toContain('model_aliases');
     expect(tableNames).toContain('audit_events');
     expect(tableNames).toContain('_migrations');
+
+    // 003 must widen the composite audit entity id beyond VARCHAR(64).
+    const entityIdColumn = await instance.pool.query<{ character_maximum_length: number }>(
+      `SELECT character_maximum_length
+         FROM information_schema.columns
+        WHERE table_schema = 'model_registry'
+          AND table_name = 'audit_events'
+          AND column_name = 'entity_id'`,
+    );
+    expect(entityIdColumn.rows[0]?.character_maximum_length).toBe(192);
   });
 
   it('persists and retrieves CanonicalModel aggregate with versions, targets, policies, and aliases', async () => {
@@ -336,5 +352,92 @@ describe('Real PostgreSQL Integration Test Suite', () => {
 
     const recent = await auditRepo.listRecent(5);
     expect(recent.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('commits a routing-policy update and its audit record in one transaction', async () => {
+    if (!instance) return;
+
+    const probeId = 'oicunt.model.audit-atomicity-probe';
+    await modelRepo.save(
+      new CanonicalModel({
+        id: probeId,
+        displayName: 'Audit Atomicity Probe',
+        description: 'Probe model for the audit entity-id regression',
+        activeVersion: 'v1.0.0',
+      }),
+    );
+
+    const useCase = new UpdateRoutingPolicyUseCase(
+      modelRepo,
+      auditRepo,
+      new InMemoryModelCache(),
+      new PostgresUnitOfWork(instance.pool),
+    );
+
+    await useCase.execute({
+      canonicalModelId: probeId,
+      strategy: 'lowest-latency',
+      maxFallbackAttempts: 4,
+      actorId: 'ops-pg',
+      correlationId: 'trace-pg-policy',
+    });
+
+    const policy = await instance.pool.query<{ strategy: string }>(
+      `SELECT strategy FROM model_registry.routing_policies WHERE canonical_model_id = $1`,
+      [probeId],
+    );
+    expect(policy.rows[0]?.strategy).toBe('lowest-latency');
+
+    const events = await auditRepo.listRecent(50);
+    const policyEvent = events.find(
+      (event) => event.entityType === 'routing_policy' && event.entityId.startsWith(`${probeId}:`),
+    );
+    expect(policyEvent).toBeDefined();
+    // 34-char canonical id + ':' + 36-char UUID = 71 characters.
+    expect(policyEvent?.entityId.length).toBeGreaterThan(64);
+  });
+
+  it('rolls the routing-policy update back when the audit insert fails', async () => {
+    if (!instance) return;
+
+    const probeId = 'oicunt.model.audit-atomicity-probe';
+    const before = await modelRepo.findById(probeId);
+    expect(before).not.toBeNull();
+
+    const failingAudit: AuditRepositoryPort = {
+      async append() {
+        throw new Error('audit insert failed');
+      },
+      async listByEntity() {
+        return [];
+      },
+      async listRecent() {
+        return [];
+      },
+    };
+
+    const useCase = new UpdateRoutingPolicyUseCase(
+      modelRepo,
+      failingAudit,
+      new InMemoryModelCache(),
+      new PostgresUnitOfWork(instance.pool),
+    );
+
+    await expect(
+      useCase.execute({
+        canonicalModelId: probeId,
+        strategy: 'priority-fallback',
+        maxFallbackAttempts: 7,
+        actorId: 'ops-pg',
+        correlationId: 'trace-pg-policy-failure',
+      }),
+    ).rejects.toThrow('audit insert failed');
+
+    const after = await modelRepo.findById(probeId);
+    expect(after?.routingPolicy.strategy).toBe(before?.routingPolicy.strategy);
+    expect(after?.routingPolicy.maxFallbackAttempts).toBe(
+      before?.routingPolicy.maxFallbackAttempts,
+    );
+    expect(after?.versionLock).toBe(before?.versionLock);
   });
 });

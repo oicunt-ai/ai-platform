@@ -163,6 +163,8 @@ Model Gateway (3002), Memory (3005), Inference (3004), AI Orchestrator
   see `infrastructure/docker/README.local.md`); healthy before `pnpm dev`.
 - Built services (`pnpm build`): the launcher runs `dist/start.js` per
   service and fails fast naming any missing entrypoint.
+- Applied database migrations (see §9) for Model Registry, Model Gateway,
+  and Memory. Services refuse to start on a missing or incompatible schema.
 - A repo `.env` copied from `.env.example` with real local values.
 
 ### Required environment variable names
@@ -208,3 +210,31 @@ rest down — nothing is ever restarted automatically.
 - **Production guard:** the launcher refuses `NODE_ENV=production` and
   always binds `127.0.0.1`. Platform Usage is never started by it (its
   boot-time migration requires separate authorization).
+
+---
+
+## 9. Database Migrations (Explicit)
+
+Schema changes are explicit and are never applied by routine service
+startup. Apply the owning service's migrate command before starting it:
+
+| Service        | Database        | Schema                 | Command                                                   |
+| -------------- | --------------- | ---------------------- | --------------------------------------------------------- |
+| Model Registry | `oicunt_ai`     | `model_registry`       | `pnpm --filter @oicunt-ai/service-model-registry migrate` |
+| Memory         | `oicunt_memory` | `oicunt_memory`        | `pnpm --filter @oicunt-ai/service-memory migrate`         |
+| Model Gateway  | `oicunt_ai`     | `model_gateway_outbox` | `pnpm --filter @oicunt-ai/service-model-gateway migrate`  |
+
+Each command loads the repository root `.env` via `node --env-file`, requires
+`DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USER`, and `DATABASE_PASSWORD`
+(or the service-specific `*_DB_*` names), verifies the live connection is the
+service-owned database before issuing DDL, and then applies pending files
+through the service migrator under a PostgreSQL advisory lock. The database
+name is fixed per service; configuring a different name is rejected. The
+password is never logged.
+
+Services verify the migration ledger, required tables, and critical columns
+read-only at startup and on `/readyz`. A missing or incompatible schema fails
+startup (exit code 1) instead of serving traffic.
+
+Migration SQL is copied into each service's `dist/` directory during
+`pnpm build`, so the commands work from a clean checkout after a build.

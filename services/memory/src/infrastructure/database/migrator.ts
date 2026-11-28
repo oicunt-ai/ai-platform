@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { PoolClient } from 'pg';
 import type { DatabasePool } from './connection.js';
 
 export interface MigrationResult {
@@ -8,6 +9,16 @@ export interface MigrationResult {
   readonly alreadyApplied: readonly string[];
 }
 
+/**
+ * Explicit migration runner for the Memory schema.
+ *
+ * Runs ONLY through the standalone migrate entrypoint (`src/migrate.ts`,
+ * `pnpm --filter @oicunt-ai/service-memory migrate`). Ordinary service
+ * startup never invokes this class: startup performs a read-only schema
+ * compatibility check instead. Follows the established Model Gateway
+ * migrator conventions: one dedicated advisory-locked client, a `_migrations`
+ * ledger, and transactional DDL.
+ */
 export class DatabaseMigrator {
   /** Deterministic 32-bit positive integer lock identifier for Memory Service */
   public static readonly ADVISORY_LOCK_ID = 742918239;
@@ -15,46 +26,69 @@ export class DatabaseMigrator {
   constructor(private readonly db: DatabasePool) {}
 
   public async runMigrations(): Promise<MigrationResult> {
-    await this.ensureMigrationTable();
-
-    // Acquire PostgreSQL advisory lock to prevent concurrent migrations across replicas
-    await this.db.query('SELECT pg_advisory_lock($1)', [DatabaseMigrator.ADVISORY_LOCK_ID]);
-
+    const migrationFiles = this.getMigrationFiles();
+    const client = await this.db.getClient();
+    // Tracks whether the unlock outcome left cleanup UNCERTAIN (unlock threw
+    // or the connection was lost). Such a session may still hold the advisory
+    // lock and must be destroyed, never pooled.
+    let unlockUncertain = false;
     try {
-      const appliedSet = await this.getAppliedMigrations();
-      const migrationFiles = this.getMigrationFiles();
+      await client.query('SELECT pg_advisory_lock($1)', [DatabaseMigrator.ADVISORY_LOCK_ID]);
+      try {
+        await this.ensureMigrationTable(client);
+        const appliedSet = await this.getAppliedMigrations(client);
 
-      const newlyApplied: string[] = [];
-      const alreadyApplied: string[] = [];
+        const newlyApplied: string[] = [];
+        const alreadyApplied: string[] = [];
 
-      for (const file of migrationFiles) {
-        if (appliedSet.has(file.name)) {
-          alreadyApplied.push(file.name);
-          continue;
+        for (const file of migrationFiles) {
+          if (appliedSet.has(file.name)) {
+            alreadyApplied.push(file.name);
+            continue;
+          }
+
+          try {
+            await client.query('BEGIN');
+            await client.query(file.sql);
+            await client.query('INSERT INTO oicunt_memory._migrations (name) VALUES ($1)', [
+              file.name,
+            ]);
+            await client.query('COMMIT');
+          } catch (error) {
+            await client.query('ROLLBACK');
+            throw error;
+          }
+
+          newlyApplied.push(file.name);
         }
 
-        await this.db.withTransaction(async (client) => {
-          await client.query(file.sql);
-          await client.query('INSERT INTO oicunt_memory._migrations (name) VALUES ($1)', [
-            file.name,
-          ]);
-        });
-
-        newlyApplied.push(file.name);
+        return {
+          applied: Object.freeze(newlyApplied),
+          alreadyApplied: Object.freeze(alreadyApplied),
+        };
+      } finally {
+        // Unlock on the SAME session that acquired the lock. A throw means
+        // cleanup is uncertain and the connection must be destroyed.
+        try {
+          await client.query('SELECT pg_advisory_unlock($1)', [DatabaseMigrator.ADVISORY_LOCK_ID]);
+        } catch {
+          unlockUncertain = true;
+        }
       }
-
-      return {
-        applied: Object.freeze(newlyApplied),
-        alreadyApplied: Object.freeze(alreadyApplied),
-      };
     } finally {
-      await this.db.query('SELECT pg_advisory_unlock($1)', [DatabaseMigrator.ADVISORY_LOCK_ID]);
+      if (unlockUncertain) {
+        client.release(
+          new Error('Uncertain advisory-lock cleanup; destroying connection instead of pooling'),
+        );
+      } else {
+        client.release();
+      }
     }
   }
 
-  private async ensureMigrationTable(): Promise<void> {
-    await this.db.query('CREATE SCHEMA IF NOT EXISTS oicunt_memory');
-    await this.db.query(`
+  private async ensureMigrationTable(client: PoolClient): Promise<void> {
+    await client.query('CREATE SCHEMA IF NOT EXISTS oicunt_memory');
+    await client.query(`
       CREATE TABLE IF NOT EXISTS oicunt_memory._migrations (
         name VARCHAR(255) PRIMARY KEY,
         applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -62,8 +96,8 @@ export class DatabaseMigrator {
     `);
   }
 
-  private async getAppliedMigrations(): Promise<Set<string>> {
-    const res = await this.db.query<{ name: string }>(
+  private async getAppliedMigrations(client: PoolClient): Promise<Set<string>> {
+    const res = await client.query<{ name: string }>(
       'SELECT name FROM oicunt_memory._migrations ORDER BY name ASC',
     );
     return new Set(res.rows.map((row) => row.name));

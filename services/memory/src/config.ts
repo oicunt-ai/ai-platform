@@ -1,3 +1,6 @@
+/** Database owned exclusively by the Memory service. */
+export const MEMORY_DATABASE = 'oicunt_memory';
+
 export interface DatabaseConfig {
   readonly host: string;
   readonly port: number;
@@ -8,6 +11,97 @@ export interface DatabaseConfig {
   readonly maxConnections: number;
   readonly idleTimeoutMs: number;
   readonly connectionTimeoutMs: number;
+}
+
+/**
+ * Explicit destination for a schema-changing migration.
+ *
+ * Host, port, user, and password must come from intentional configuration;
+ * there are no built-in defaults. The database is fixed to the Memory
+ * service's owned database (`oicunt_memory`) and an explicitly configured
+ * different name is rejected.
+ */
+export interface ExplicitMigrationTarget {
+  readonly host: string;
+  readonly port: number;
+  readonly database: string;
+  readonly user: string;
+  readonly password: string;
+}
+
+function cleanEnvValue(value: string | undefined): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const text = value.trim();
+  return text === '' ? undefined : text;
+}
+
+/**
+ * Resolves the destination for the explicit Memory migrate command from
+ * MEMORY_DB_* (preferred) or DATABASE_* variables. Refuses to proceed when
+ * host, port, user, or password is missing, blank, or malformed, and refuses
+ * a configured database that is not `oicunt_memory`. Accepts an explicit
+ * source record for tests; defaults to the process environment.
+ */
+export function requireExplicitMigrationTarget(
+  source?: Record<string, string | undefined>,
+): ExplicitMigrationTarget {
+  const env = source ?? process.env;
+  const pick = (...names: string[]): string | undefined => {
+    for (const name of names) {
+      const value = cleanEnvValue(env[name]);
+      if (value !== undefined) {
+        return value;
+      }
+    }
+    return undefined;
+  };
+
+  const host = pick('MEMORY_DB_HOST', 'DATABASE_HOST');
+  const portRaw = pick('MEMORY_DB_PORT', 'DATABASE_PORT');
+  const configuredDatabase = pick('MEMORY_DB_NAME', 'DATABASE_NAME');
+  const user = pick('MEMORY_DB_USER', 'DATABASE_USER');
+  const password = pick('MEMORY_DB_PASSWORD', 'DATABASE_PASSWORD');
+
+  const missing: string[] = [];
+  if (host === undefined) {
+    missing.push('MEMORY_DB_HOST (or DATABASE_HOST)');
+  }
+  if (user === undefined) {
+    missing.push('MEMORY_DB_USER (or DATABASE_USER)');
+  }
+  if (password === undefined) {
+    missing.push('MEMORY_DB_PASSWORD (or DATABASE_PASSWORD)');
+  }
+  let port = Number.NaN;
+  if (portRaw !== undefined) {
+    const parsed = Number(portRaw);
+    if (Number.isInteger(parsed)) {
+      port = parsed;
+    }
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    missing.push('MEMORY_DB_PORT (or DATABASE_PORT, integer 1-65535)');
+  }
+  if (missing.length > 0) {
+    throw new Error(
+      'Refusing to migrate without an explicitly configured destination. Set: ' +
+        missing.join(', '),
+    );
+  }
+  if (configuredDatabase !== undefined && configuredDatabase !== MEMORY_DATABASE) {
+    throw new Error(
+      `Refusing to migrate: configured database '${configuredDatabase}' does not match the Memory database '${MEMORY_DATABASE}'`,
+    );
+  }
+  return {
+    host: host as string,
+    port,
+    database: MEMORY_DATABASE,
+    user: user as string,
+    password: password as string,
+  };
 }
 
 export interface MemoryConfig {
@@ -68,7 +162,7 @@ export function loadMemoryConfig(overrides?: Partial<MemoryConfig>): MemoryConfi
       host: overrides?.database?.host ?? process.env['DATABASE_HOST'] ?? 'localhost',
       port:
         overrides?.database?.port ?? Number.parseInt(process.env['DATABASE_PORT'] ?? '5432', 10),
-      database: overrides?.database?.database ?? process.env['DATABASE_NAME'] ?? 'oicunt_memory',
+      database: overrides?.database?.database ?? process.env['DATABASE_NAME'] ?? MEMORY_DATABASE,
       user: overrides?.database?.user ?? process.env['DATABASE_USER'] ?? 'postgres',
       password: overrides?.database?.password ?? process.env['DATABASE_PASSWORD'] ?? '',
       ssl: overrides?.database?.ssl ?? process.env['DATABASE_SSL'] === 'true',

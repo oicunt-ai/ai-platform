@@ -3,7 +3,13 @@ import { loadModelRegistryConfig, type ModelRegistryConfig } from './config.js';
 import type { ModelRepositoryPort } from './application/ports/model-repository.port.js';
 import type { AuditRepositoryPort } from './application/ports/audit-repository.port.js';
 import type { ModelCachePort } from './application/ports/model-cache.port.js';
+import type { UnitOfWorkPort } from './application/ports/unit-of-work.port.js';
 import { DatabasePool } from './infrastructure/database/connection.js';
+import { verifyModelRegistrySchema } from './infrastructure/database/schema-compat.js';
+import {
+  PassthroughUnitOfWork,
+  PostgresUnitOfWork,
+} from './infrastructure/database/unit-of-work.js';
 import { PostgresModelRepository } from './infrastructure/repositories/postgres-model.repository.js';
 import { PostgresAuditRepository } from './infrastructure/repositories/postgres-audit.repository.js';
 import { InMemoryModelRepository } from './infrastructure/repositories/in-memory-model.repository.js';
@@ -114,7 +120,36 @@ export class ModelRegistryService {
     return this.cache;
   }
 
+  private async assertDatabaseSchemaCompatible(): Promise<void> {
+    if (!this.dbPool) {
+      return;
+    }
+    const report = await verifyModelRegistrySchema(this.dbPool);
+    if (!report.compatible) {
+      throw new Error(
+        `[model-registry] refusing to start with an incompatible database schema: ${report.problems.join('; ')}`,
+      );
+    }
+  }
+
+  private async isDatabaseSchemaCompatible(): Promise<boolean> {
+    if (!this.dbPool) {
+      return true;
+    }
+    const report = await verifyModelRegistrySchema(this.dbPool);
+    return report.compatible;
+  }
+
   public async initialize(): Promise<void> {
+    // Explicit-migration safety: startup verifies the schema read-only and
+    // refuses to serve traffic on a missing or incompatible schema.
+    // Migrations run ONLY through the standalone migrate entrypoint.
+    await this.assertDatabaseSchemaCompatible();
+
+    const unitOfWork: UnitOfWorkPort = this.dbPool
+      ? new PostgresUnitOfWork(this.dbPool)
+      : new PassthroughUnitOfWork();
+
     const resolveModelUseCase = new ResolveModelUseCase(this.modelRepository, this.cache, {
       defaultCacheTtlSeconds: this.config.cache.defaultTtlSeconds,
     });
@@ -150,6 +185,7 @@ export class ModelRegistryService {
       this.modelRepository,
       this.auditRepository,
       this.cache,
+      unitOfWork,
     );
     const setModelAliasUseCase = new SetModelAliasUseCase(
       this.modelRepository,
@@ -177,7 +213,7 @@ export class ModelRegistryService {
       serviceName: this.config.serviceName,
       version: this.config.version,
       isReady: () => this.ready,
-      checkDbReady: this.dbPool ? () => this.dbPool!.ping() : undefined,
+      checkDbReady: this.dbPool ? () => this.isDatabaseSchemaCompatible() : undefined,
       resolutionController,
       catalogController,
       config: this.config,

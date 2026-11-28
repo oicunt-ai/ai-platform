@@ -12,6 +12,7 @@ describe('Database Schema Migrations Specification', () => {
   const migrator = new DatabaseMigrator(dummyPool);
   const files = migrator.getMigrationFiles();
   const initialMigration = files.find((f) => f.name === '001_initial_schema.sql');
+  const entityIdMigration = files.find((f) => f.name === '003_widen_audit_entity_id.sql');
 
   it('loads migration files directly from authoritative migrations directory', () => {
     expect(files.length).toBeGreaterThan(0);
@@ -56,5 +57,13 @@ describe('Database Schema Migrations Specification', () => {
     expect(initialMigration?.sql).toContain('idx_model_targets_version_id');
     expect(initialMigration?.sql).toContain('idx_audit_events_entity');
     expect(initialMigration?.sql).toContain('idx_audit_events_correlation');
+  });
+
+  it('widens audit entity ids in a new migration without rewriting history', () => {
+    expect(files.map((f) => f.name)).toContain('003_widen_audit_entity_id.sql');
+    // The original migration stays intact; the new migration layers on top.
+    expect(initialMigration?.sql).toContain('entity_id VARCHAR(64) NOT NULL');
+    expect(entityIdMigration?.sql).toContain('ALTER TABLE model_registry.audit_events');
+    expect(entityIdMigration?.sql).toContain('ALTER COLUMN entity_id TYPE VARCHAR(192)');
   });
 });

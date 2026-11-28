@@ -51,7 +51,7 @@ Both health checks report `healthy` when ready. RabbitMQ management UI: `http://
 
 ## Topology and initialization
 
-One Postgres server, three databases (`oicunt_ai`, `oicunt_memory`, `oicunt_usage`) created idempotently by `postgres/init-databases.sql` on first volume init. Each service migrator creates and owns its schema at service startup; no manual migration step.
+One Postgres server, three databases (`oicunt_ai`, `oicunt_memory`, `oicunt_usage`) created idempotently by `postgres/init-databases.sql` on first volume init. Each service owns its schema, but migrations are explicit: run the owning service's `migrate` command (for example `pnpm --filter @oicunt-ai/service-model-registry migrate`) before starting it. Services verify the schema read-only at startup and refuse to boot when it is missing or incompatible. See `docs/development.md` §9.
 
 ## Volumes and reset
 

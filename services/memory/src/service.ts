@@ -13,6 +13,7 @@ import {
   UpdateConversationUseCase,
 } from './application/use-cases/index.js';
 import { DatabasePool } from './infrastructure/database/connection.js';
+import { verifyMemorySchema } from './infrastructure/database/schema-compat.js';
 import { PostgresConversationRepository } from './infrastructure/repositories/postgres-conversation.repository.js';
 import { InMemoryConversationRepository } from './infrastructure/repositories/in-memory-conversation.repository.js';
 import { JsonLogger } from './infrastructure/logging/logger.js';
@@ -144,7 +145,32 @@ export class MemoryService {
     return this.ready;
   }
 
+  private async assertDatabaseSchemaCompatible(): Promise<void> {
+    if (!this.dbPool) {
+      return;
+    }
+    const report = await verifyMemorySchema(this.dbPool);
+    if (!report.compatible) {
+      throw new Error(
+        `[memory] refusing to start with an incompatible database schema: ${report.problems.join('; ')}`,
+      );
+    }
+  }
+
+  private async isDatabaseSchemaCompatible(): Promise<boolean> {
+    if (!this.dbPool) {
+      return true;
+    }
+    const report = await verifyMemorySchema(this.dbPool);
+    return report.compatible;
+  }
+
   public async initialize(): Promise<void> {
+    // Explicit-migration safety: startup verifies the schema read-only and
+    // refuses to serve traffic on a missing or incompatible schema.
+    // Migrations run ONLY through the standalone migrate entrypoint.
+    await this.assertDatabaseSchemaCompatible();
+
     const router = createHttpRouter({
       conversationController: this.conversationController,
       messageController: this.messageController,
@@ -152,7 +178,7 @@ export class MemoryService {
       purgeController: this.purgeController,
       healthOptions: {
         isReady: () => this.ready,
-        checkDbReady: this.dbPool ? () => this.dbPool!.ping() : undefined,
+        checkDbReady: this.dbPool ? () => this.isDatabaseSchemaCompatible() : undefined,
       },
       internalToken: this.config.internalToken,
       allowedServiceIdentities: this.config.allowedServiceIdentities,
