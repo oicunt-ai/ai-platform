@@ -55,14 +55,18 @@ export class DispatchController {
   }
 
   private async handleUnaryDispatch(
-    req: IncomingMessage,
+    _req: IncomingMessage,
     res: ServerResponse,
     payload: GatewayDispatchPayload,
     context: RequestContext,
   ): Promise<void> {
     const abortController = new AbortController();
 
-    req.on('close', () => {
+    // The request body has already been consumed by this point, so the
+    // IncomingMessage close event has already fired and is not a reliable
+    // disconnect signal. The ServerResponse close event fires for both a
+    // normal end and a client disconnect; writableEnded distinguishes them.
+    res.on('close', () => {
       if (!res.writableEnded) {
         abortController.abort(new Error('Client connection closed'));
       }
@@ -73,14 +77,16 @@ export class DispatchController {
   }
 
   private async handleStreamDispatch(
-    req: IncomingMessage,
+    _req: IncomingMessage,
     res: ServerResponse,
     payload: GatewayDispatchPayload,
     context: RequestContext,
   ): Promise<void> {
     const abortController = new AbortController();
 
-    req.on('close', () => {
+    // See handleUnaryDispatch: only a ServerResponse close before the
+    // response ends indicates that the caller disconnected.
+    res.on('close', () => {
       if (!res.writableEnded) {
         abortController.abort(new Error('Client connection closed'));
       }

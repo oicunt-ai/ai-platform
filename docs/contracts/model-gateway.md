@@ -468,6 +468,8 @@ export interface IProviderAdapter {
 3. **Stateless Operations**: Adapters must be stateless. They must not retain conversational turns, prompt caches, or execution state across invocations.
 4. **Cancellation Propagation**: When `cancellationSignal` fires, the adapter must immediately abort the underlying HTTP request or terminate the vendor SDK stream.
 
+The dispatch HTTP surface also aborts the attempt when the caller disconnects before the response ends, for both unary and streaming requests: it listens for the response `close` event and aborts only while the response has not ended. Adapters therefore observe `cancellationSignal` on downstream disconnects, not only on deadlines and explicit cancellation.
+
 ---
 
 ## 6. Effort & Reasoning Translation Mechanics

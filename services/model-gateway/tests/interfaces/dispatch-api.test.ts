@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import http from 'node:http';
 import { ModelGatewayService } from '../../src/service.js';
 import { loadModelGatewayConfig } from '../../src/config.js';
 import { FakeProviderAdapter } from '../test-doubles/fake-provider-adapter.js';
@@ -146,6 +147,49 @@ describe('Model Gateway HTTP Dispatch API (POST /internal/v1/models/dispatch)', 
     expect(rawText).toContain('Streamed ');
     expect(rawText).toContain('text!');
     expect(rawText).toContain('event: finish\n');
+  });
+
+  it('aborts the provider stream when the caller disconnects', async () => {
+    fakeAdapter.setStreamEvents(
+      Array.from({ length: 40 }, (_, index) => ({
+        event: 'token' as const,
+        data: { delta: `token-${index} ` },
+      })),
+    );
+    fakeAdapter.setStreamDelayMs(50);
+
+    await new Promise<void>((resolve) => {
+      const request = http.request(
+        {
+          host: '127.0.0.1',
+          port,
+          path: '/internal/v1/models/dispatch',
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Service-Name': 'ai-orchestrator',
+          },
+        },
+        (response) => {
+          response.once('data', () => {
+            response.destroy();
+            request.destroy();
+            resolve();
+          });
+        },
+      );
+      request.on('error', () => {
+        // The socket is destroyed deliberately; connection errors are expected.
+      });
+      request.end(JSON.stringify({ ...validPayload, stream: true }));
+    });
+
+    const deadline = Date.now() + 2000;
+    while (!fakeAdapter.streamCalls[0]?.cancellationSignal.aborted && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    expect(fakeAdapter.streamCalls[0]?.cancellationSignal.aborted).toBe(true);
   });
 
   it('rejects malformed payload missing eligible targets with 503 ALL_TARGETS_EXHAUSTED', async () => {
