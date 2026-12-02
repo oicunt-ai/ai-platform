@@ -654,6 +654,49 @@ describe('shutdown', () => {
     expect(logs.join('\n')).not.toContain('SIGKILL');
   });
 
+  it('lets console-signalled children finish before force-killing on Windows', async () => {
+    const clock = fakeClock();
+    const logs: string[] = [];
+    const child = mockChild(8002, false);
+    let sleeps = 0;
+    await shutdownAll(
+      [{ spec: { name: 'registry', packageDir: 's', entry: 'e', port: 3001 }, child }],
+      {
+        sleep: async (ms: number) => {
+          await clock.sleep(ms);
+          sleeps += 1;
+          if (sleeps === 1) {
+            // The attached child received Ctrl+C and exits on its own.
+            child.die(0);
+          }
+        },
+        log: (line: string) => logs.push(line),
+        now: clock.now,
+        graceMs: 5000,
+        waitForSelfExit: true,
+      },
+    );
+    expect(child.killed).toEqual([]);
+    expect(logs.join('\n')).toContain('registry stopped');
+    expect(logs.join('\n')).not.toContain('SIGKILL');
+  });
+
+  it('recognizes a signal-terminated child without force-killing it again', async () => {
+    const child = mockChild(8100, false);
+    child.kill = (signal: string) => {
+      child.killed.push(signal);
+      child.signalCode = signal;
+      return true;
+    };
+    const logs: string[] = [];
+    await shutdownAll(
+      [{ spec: { name: 'registry', packageDir: 's', entry: 'e', port: 3001 }, child }],
+      { sleep: fakeClock().sleep, log: (line: string) => logs.push(line), graceMs: 1000 },
+    );
+    expect(child.killed).toEqual(['SIGTERM']);
+    expect(logs.join('\n')).toContain('registry stopped');
+  });
+
   it('force-kills and reports stragglers after the grace period', async () => {
     const clock = fakeClock();
     const logs: string[] = [];

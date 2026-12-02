@@ -319,6 +319,10 @@ function describeError(error) {
  * spawn(spec, env), checkPort(port), probe(url), sleep(ms), log(line),
  * now(), timeouts {health, ready}, intervalMs.
  */
+export function childHasExited(child) {
+  return child.exitCode != null || child.signalCode != null;
+}
+
 export async function startAll(deps, ctx) {
   const services = deps.services ?? DEV_SERVICES;
   const started = [];
@@ -345,7 +349,7 @@ export async function startAll(deps, ctx) {
       await fail(`dev-up: failed to spawn ${spec.name}: ${describeError(error)}`);
     }
     started.push({ spec, child });
-    const alive = () => child.exitCode === null || child.exitCode === undefined;
+    const alive = () => !childHasExited(child);
     const healthy = await waitFor({
       check: async () => {
         const status = await deps.probe(healthUrl(spec.port));
@@ -391,20 +395,29 @@ export async function startAll(deps, ctx) {
  * Stop started services in reverse dependency order with a bounded
  * graceful wait; force-kill stragglers and report them. Never touches
  * processes it did not start.
+ *
+ * On Windows a console Ctrl+C/Ctrl+Break is delivered to every process
+ * sharing the console, so an attached child begins its own shutdown before
+ * this function runs. `waitForSelfExit` lets that shutdown finish instead of
+ * replacing it with an immediate TerminateProcess; only a child that ignores
+ * the console event for the whole grace period is force-killed.
  */
 export async function shutdownAll(records, deps) {
   const graceMs = deps.graceMs ?? 10000;
+  const waitForSelfExit = deps.waitForSelfExit === true;
   for (const { spec, child } of shutdownOrder(records)) {
-    if (child.exitCode !== null && child.exitCode !== undefined) {
+    if (childHasExited(child)) {
       continue;
     }
-    try {
-      child.kill('SIGTERM');
-    } catch {
-      continue;
+    if (!waitForSelfExit) {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        continue;
+      }
     }
     const stopped = await waitFor({
-      check: async () => (child.exitCode === null || child.exitCode === undefined ? null : true),
+      check: async () => (childHasExited(child) ? true : null),
       sleep: deps.sleep,
       timeoutMs: graceMs,
       intervalMs: 250,
