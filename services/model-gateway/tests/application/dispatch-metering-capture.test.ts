@@ -103,6 +103,50 @@ function breakerSnapshot(
 }
 
 describe('DispatchModelUseCase durable metering capture (unary)', () => {
+  it.each([
+    {
+      usageSource: 'unknown' as const,
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      measured: false,
+    },
+    {
+      usageSource: 'provider' as const,
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      measured: true,
+    },
+    {
+      usageSource: 'provider' as const,
+      promptTokens: -1,
+      completionTokens: 1,
+      totalTokens: 0,
+      measured: false,
+    },
+  ])('preserves request accounting with usage provenance %#', async ({ measured, ...usage }) => {
+    const { adapterRegistry, circuitBreakerStore, fakeAdapter, basePayload } = createFixture();
+    fakeAdapter.enqueueUnaryResponse(async (req) => ({
+      completionId: req.completionId,
+      model: req.payload.canonicalModelId,
+      message: { role: 'assistant', content: 'done' },
+      finishReason: 'stop',
+      usage,
+      latencyMs: 1,
+    }));
+    const capture = fakeCapture('ok');
+    await new DispatchModelUseCase({
+      adapterRegistry,
+      circuitBreakerStore,
+      meteringCapture: capture,
+    }).executeUnary(basePayload);
+    const event = capture.captured[0]!;
+    expect(event.measurements['units.requests']).toBe(1);
+    expect(event.measurements['tokens.total']).toBe(measured ? 0 : undefined);
+    expect(event.dimensions['usageSource']).toBe(measured ? 'provider' : 'unknown');
+    expect(event.idempotencyKey).toBe(`model.completion:${event.eventId.slice('usage_'.length)}`);
+  });
   it('captures the success event durably before returning the result', async () => {
     const { adapterRegistry, circuitBreakerStore, fakeAdapter, basePayload } = createFixture();
     const order: string[] = [];

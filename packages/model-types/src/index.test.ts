@@ -1,7 +1,25 @@
 import { describe, it, expect } from 'vitest';
-import { ModelDomainError, type ModelCatalogEntry, type TokenUsage } from './index.js';
+import {
+  isConfirmedTokenUsage,
+  ModelDomainError,
+  type ModelCatalogEntry,
+  type TokenUsage,
+} from './index.js';
 
 describe('@oicunt-ai/model-types', () => {
+  it('accepts measured zero but rejects unknown and invalid token measurements', () => {
+    const zero = {
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      usageSource: 'provider',
+    } as const;
+    expect(isConfirmedTokenUsage(zero)).toBe(true);
+    expect(isConfirmedTokenUsage({ ...zero, usageSource: 'unknown' })).toBe(false);
+    expect(isConfirmedTokenUsage({ ...zero, totalTokens: -1 })).toBe(false);
+    expect(isConfirmedTokenUsage({ ...zero, totalTokens: 0.5 })).toBe(false);
+    expect(isConfirmedTokenUsage({ ...zero, totalTokens: Number.NaN })).toBe(false);
+  });
   it('instantiates ModelDomainError with code and message', () => {
     const error = new ModelDomainError('MODEL_NOT_FOUND', 'Requested model does not exist');
     expect(error).toBeInstanceOf(Error);

@@ -90,6 +90,16 @@ export interface TokenUsage {
   readonly usageSource?: 'provider' | 'unknown' | undefined;
 }
 
+/** Only confirmed, non-negative integral provider counts may be presented as measurements. */
+export function isConfirmedTokenUsage(usage: TokenUsage): boolean {
+  return (
+    usage.usageSource === 'provider' &&
+    [usage.promptTokens, usage.completionTokens, usage.totalTokens].every(
+      (count) => Number.isSafeInteger(count) && count >= 0,
+    )
+  );
+}
+
 /**
  * Hyperparameters and invocation options for model execution.
  */

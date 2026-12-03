@@ -27,6 +27,74 @@ describe('Message Sequencing & Appending Use Cases', () => {
     deleteUseCase = new DeleteConversationUseCase(repository);
   });
 
+  it('accepts server-owned measured zero and rejects spoofed or malformed usage', async () => {
+    const conv = await createUseCase.execute(
+      { title: 'Usage' },
+      { tenantId: 'tenant-1', userId: 'user-1' },
+    );
+    const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0, usageSource: 'provider' };
+    await expect(
+      appendUseCase.execute(
+        conv.id,
+        {
+          turnId: 'spoof-user',
+          messages: [{ role: 'user', content: 'Hi', metadata: { usage } }],
+        },
+        { tenantId: 'tenant-1', userId: 'user-1', callerServiceName: 'ai-orchestrator' },
+      ),
+    ).rejects.toBeInstanceOf(InvalidRequestError);
+    await expect(
+      appendUseCase.execute(
+        conv.id,
+        {
+          turnId: 'spoof-service',
+          messages: [{ role: 'assistant', content: 'Hi', metadata: { usage } }],
+        },
+        { tenantId: 'tenant-1', userId: 'user-1', callerServiceName: 'billy-api' },
+      ),
+    ).rejects.toBeInstanceOf(InvalidRequestError);
+    await expect(
+      appendUseCase.execute(
+        conv.id,
+        {
+          turnId: 'bad-count',
+          messages: [
+            {
+              role: 'assistant',
+              content: 'Hi',
+              metadata: { usage: { ...usage, totalTokens: -1 } },
+            },
+          ],
+        },
+        { tenantId: 'tenant-1', userId: 'user-1', callerServiceName: 'ai-orchestrator' },
+      ),
+    ).rejects.toBeInstanceOf(InvalidRequestError);
+    await expect(
+      appendUseCase.execute(
+        conv.id,
+        {
+          turnId: 'wrong-owner',
+          messages: [{ role: 'assistant', content: 'Hi', metadata: { usage } }],
+        },
+        { tenantId: 'tenant-1', userId: 'user-2', callerServiceName: 'ai-orchestrator' },
+      ),
+    ).rejects.toThrow();
+    await appendUseCase.execute(
+      conv.id,
+      {
+        turnId: 'valid',
+        messages: [{ role: 'assistant', content: 'Hi', metadata: { usage } }],
+      },
+      { tenantId: 'tenant-1', userId: 'user-1', callerServiceName: 'ai-orchestrator' },
+    );
+    const saved = await listMessagesUseCase.execute(
+      conv.id,
+      {},
+      { tenantId: 'tenant-1', userId: 'user-1' },
+    );
+    expect(saved.messages[0]?.metadata?.['usage']).toEqual(usage);
+  });
+
   it('assigns strictly increasing, unique sequence numbers across multiple turns', async () => {
     const conv = await createUseCase.execute(
       { title: 'Chat' },

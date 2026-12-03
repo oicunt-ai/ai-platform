@@ -265,9 +265,7 @@ describe('Memory history pagination', () => {
       'Invalid conversation cursor ID',
     );
     const preciseCursor = encodeConversationCursor('2026-11-28T12:00:00.123456Z', 'conv_precise');
-    expect(decodeConversationCursor(preciseCursor).updatedAt).toBe(
-      '2026-11-28T12:00:00.123456Z',
-    );
+    expect(decodeConversationCursor(preciseCursor).updatedAt).toBe('2026-11-28T12:00:00.123456Z');
     expect(encodeConversationCursor('2026-11-28T12:00:00.123Z', 'conv_1')).toBeTruthy();
   });
 

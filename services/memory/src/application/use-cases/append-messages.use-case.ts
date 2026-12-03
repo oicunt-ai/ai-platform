@@ -17,6 +17,20 @@ export interface AppendMessagesContext {
 }
 
 const VALID_ROLES = new Set<MessageRole>(['system', 'user', 'assistant', 'tool']);
+const USAGE_FIELDS = new Set(['promptTokens', 'completionTokens', 'totalTokens', 'usageSource']);
+
+function validConfirmedUsage(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const usage = value as Record<string, unknown>;
+  return (
+    Object.keys(usage).every((key) => USAGE_FIELDS.has(key)) &&
+    usage['usageSource'] === 'provider' &&
+    ['promptTokens', 'completionTokens', 'totalTokens'].every(
+      (key) =>
+        typeof usage[key] === 'number' && Number.isSafeInteger(usage[key]) && usage[key] >= 0,
+    )
+  );
+}
 
 export class AppendMessagesUseCase {
   constructor(private readonly repository: ConversationRepositoryPort) {}
@@ -66,6 +80,17 @@ export class AppendMessagesUseCase {
       }
       if (item.content === undefined || item.content === null) {
         throw new InvalidRequestError(`Content is required at message index ${index}`);
+      }
+      if (item.metadata && Object.hasOwn(item.metadata, 'usage')) {
+        if (
+          item.role !== 'assistant' ||
+          context.callerServiceName !== 'ai-orchestrator' ||
+          !validConfirmedUsage(item.metadata['usage'])
+        ) {
+          throw new InvalidRequestError(
+            `Invalid assistant usage metadata at message index ${index}`,
+          );
+        }
       }
 
       const calculatedEstimate =

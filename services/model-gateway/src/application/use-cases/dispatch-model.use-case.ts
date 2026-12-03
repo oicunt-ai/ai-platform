@@ -5,7 +5,7 @@ import type {
   NormalizedCompletionData,
   StreamEvent,
 } from '@oicunt-ai/ai-types';
-import type { TokenUsage } from '@oicunt-ai/model-types';
+import { isConfirmedTokenUsage, type TokenUsage } from '@oicunt-ai/model-types';
 import type { AiMetricsRecorder, AiTracer } from '@oicunt-ai/observability';
 import { NoopAiMetricsRecorder, NoopAiTracer } from '@oicunt-ai/observability';
 import {
@@ -185,7 +185,8 @@ export class DispatchModelUseCase {
           if (
             normalized.code === 'CONTEXT_WINDOW_EXCEEDED' ||
             normalized.code === 'INVALID_REQUEST' ||
-            normalized.code === 'CONTENT_POLICY_VIOLATION'
+            normalized.code === 'CONTENT_POLICY_VIOLATION' ||
+            (normalized.code === 'RATE_LIMIT_EXCEEDED' && !normalized.retryable)
           ) {
             throw normalized;
           }
@@ -439,7 +440,8 @@ export class DispatchModelUseCase {
           if (
             normalized.code === 'CONTEXT_WINDOW_EXCEEDED' ||
             normalized.code === 'INVALID_REQUEST' ||
-            normalized.code === 'CONTENT_POLICY_VIOLATION'
+            normalized.code === 'CONTENT_POLICY_VIOLATION' ||
+            (normalized.code === 'RATE_LIMIT_EXCEEDED' && !normalized.retryable)
           ) {
             yield {
               event: 'error',
@@ -734,6 +736,7 @@ export class DispatchModelUseCase {
         payload.correlationId,
         'Tenant context is required for usage accounting',
       );
+    const confirmed = isConfirmedTokenUsage(completion.usage);
     return {
       eventId: `usage_${completion.completionId}`,
       schemaVersion: '1.0.0',
@@ -744,17 +747,19 @@ export class DispatchModelUseCase {
       sourceService: 'model-gateway',
       operation: 'model.completion',
       resourceId: payload.canonicalModelId,
-      measurements: {
-        'tokens.input': completion.usage.promptTokens,
-        'tokens.output': completion.usage.completionTokens,
-        'tokens.total': completion.usage.totalTokens,
-        'units.requests': 1,
-      },
+      measurements: confirmed
+        ? {
+            'tokens.input': completion.usage.promptTokens,
+            'tokens.output': completion.usage.completionTokens,
+            'tokens.total': completion.usage.totalTokens,
+            'units.requests': 1,
+          }
+        : { 'units.requests': 1 },
       dimensions: {
         provider: target.provider,
         targetId: target.targetId,
         finishReason: completion.finishReason,
-        usageSource: completion.usage.usageSource ?? 'unknown',
+        usageSource: confirmed ? 'provider' : 'unknown',
       },
       lineage: {
         correlationId: payload.correlationId,
@@ -805,7 +810,7 @@ export class DispatchModelUseCase {
     if (!payload.tenantId) return null;
     // Only provider-confirmed counts are recorded. A reported zero is kept
     // (genuinely confirmed); anything else omits token keys entirely.
-    const confirmed = knownUsage?.usageSource === 'provider' ? knownUsage : undefined;
+    const confirmed = knownUsage && isConfirmedTokenUsage(knownUsage) ? knownUsage : undefined;
     return {
       eventId: `usage_${completionId}`,
       schemaVersion: '1.0.0',

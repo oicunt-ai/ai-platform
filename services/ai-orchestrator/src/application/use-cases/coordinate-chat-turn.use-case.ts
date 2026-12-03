@@ -1,7 +1,11 @@
 import type { AiMetricsRecorder, AiTracer } from '@oicunt-ai/observability';
 import { NoopAiMetricsRecorder, NoopAiTracer } from '@oicunt-ai/observability';
 import type { ChatMessage, MessageContentPart, StreamEvent } from '@oicunt-ai/ai-types';
-import type { ReasoningEffortLevel } from '@oicunt-ai/model-types';
+import {
+  isConfirmedTokenUsage,
+  type ReasoningEffortLevel,
+  type TokenUsage,
+} from '@oicunt-ai/model-types';
 import {
   AllTargetsExhaustedError,
   ContextWindowExceededError,
@@ -29,6 +33,25 @@ import type { InferencePort } from '../ports/inference.port.js';
 import type { ModelRegistryPort } from '../ports/model-registry.port.js';
 import type { ResolutionCachePort } from '../ports/resolution-cache.port.js';
 import type { CheckpointMessageItem, MemoryCallContext, MemoryPort } from '../ports/memory.port.js';
+
+function withoutUsage(metadata?: Record<string, unknown>): Record<string, unknown> {
+  const copy = { ...metadata };
+  delete copy['usage'];
+  return copy;
+}
+
+function checkpointUsage(usage: TokenUsage): Record<string, unknown> {
+  return isConfirmedTokenUsage(usage)
+    ? {
+        usage: {
+          promptTokens: usage.promptTokens,
+          completionTokens: usage.completionTokens,
+          totalTokens: usage.totalTokens,
+          usageSource: 'provider',
+        },
+      }
+    : {};
+}
 
 export interface CoordinateChatTurnOptions {
   readonly modelRegistry: ModelRegistryPort;
@@ -259,7 +282,7 @@ export class CoordinateChatTurnUseCase {
             content: m.content,
             ...(m.name ? { name: m.name } : {}),
             metadata: {
-              ...(m.metadata ?? {}),
+              ...withoutUsage(m.metadata),
               requestId: context.requestId,
               turnId: context.turnId,
             },
@@ -269,10 +292,13 @@ export class CoordinateChatTurnUseCase {
             content: finalMessage.content,
             ...(finalMessage.name ? { name: finalMessage.name } : {}),
             metadata: {
-              ...(finalMessage.metadata ?? {}),
+              ...withoutUsage(finalMessage.metadata),
               requestId: context.requestId,
               turnId: context.turnId,
               completionId: completion.completionId,
+              model: resolution.canonicalModelId,
+              finishReason: completion.finishReason,
+              ...checkpointUsage(completion.usage),
             },
           },
         ];
@@ -590,7 +616,7 @@ export class CoordinateChatTurnUseCase {
               content: m.content,
               ...(m.name ? { name: m.name } : {}),
               metadata: {
-                ...(m.metadata ?? {}),
+                ...withoutUsage(m.metadata),
                 requestId: context.requestId,
                 turnId: context.turnId,
               },
@@ -602,6 +628,8 @@ export class CoordinateChatTurnUseCase {
                 requestId: context.requestId,
                 turnId: context.turnId,
                 finishReason,
+                model: resolution.canonicalModelId,
+                ...checkpointUsage(pendingFinishEvent.data.usage),
               },
             },
           ];

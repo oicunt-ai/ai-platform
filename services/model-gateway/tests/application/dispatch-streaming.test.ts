@@ -114,7 +114,7 @@ describe('DispatchModelUseCase - Streaming Execution', () => {
         event: 'finish',
         data: {
           finishReason: 'stop',
-          usage: { promptTokens: 2, completionTokens: 1, totalTokens: 3 },
+          usage: { promptTokens: 2, completionTokens: 1, totalTokens: 3, usageSource: 'provider' },
         },
       },
     ]);

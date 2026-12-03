@@ -204,6 +204,71 @@ describe('Application - Memory Service Integration', () => {
   });
 
   describe('Post-Inference Turn Checkpointing (Streaming)', () => {
+    it('checkpoints confirmed usage and output limit with server ownership', async () => {
+      fakeMemory.setConversationMessages('conv_usage', []);
+      const usage = {
+        promptTokens: 7,
+        completionTokens: 2,
+        totalTokens: 9,
+        usageSource: 'provider' as const,
+      };
+      fakeInference.customStreamEvents = [
+        { event: 'token', data: { delta: 'Short' } },
+        { event: 'finish', data: { finishReason: 'length', usage } },
+      ];
+      const events = [];
+      for await (const event of useCase.executeStream(
+        {
+          model: 'oicunt.model.catalog-alpha',
+          conversationId: 'conv_usage',
+          stream: true,
+          messages: [
+            { role: 'user', content: 'Hi', metadata: { usage: { ...usage, totalTokens: 999 } } },
+          ],
+        },
+        mockContext,
+      ))
+        events.push(event);
+      expect(events.at(-1)?.event).toBe('finish');
+      const checkpoint = fakeMemory.recordedCheckpoints[0]?.request.messages;
+      expect(checkpoint?.[0]?.metadata).not.toHaveProperty('usage');
+      expect(checkpoint?.[1]?.metadata?.['usage']).toEqual(usage);
+      expect(checkpoint?.[1]?.metadata?.['finishReason']).toBe('length');
+      expect(checkpoint?.[1]?.metadata?.['model']).toBe('oicunt.model.catalog-alpha');
+    });
+
+    it('omits unconfirmed usage from assistant checkpoints', async () => {
+      fakeMemory.setConversationMessages('conv_unknown', []);
+      fakeInference.customStreamEvents = [
+        { event: 'token', data: { delta: 'Reply' } },
+        {
+          event: 'finish',
+          data: {
+            finishReason: 'stop',
+            usage: {
+              promptTokens: 0,
+              completionTokens: 0,
+              totalTokens: 0,
+              usageSource: 'unknown',
+            },
+          },
+        },
+      ];
+      for await (const _event of useCase.executeStream(
+        {
+          model: 'oicunt.model.catalog-alpha',
+          conversationId: 'conv_unknown',
+          stream: true,
+          messages: [{ role: 'user', content: 'Hi' }],
+        },
+        mockContext,
+      )) {
+        /* consume */
+      }
+      expect(fakeMemory.recordedCheckpoints[0]?.request.messages[1]?.metadata).not.toHaveProperty(
+        'usage',
+      );
+    });
     it('checkpoints turn upon successful finish event and ensures checkpoint occurs BEFORE finish event is exposed', async () => {
       fakeMemory.setConversationMessages('conv_stream', [
         { role: 'user', content: 'Earlier message' },
@@ -348,6 +413,7 @@ describe('Application - Memory Service Integration', () => {
       const checkpoint = fakeMemory.recordedCheckpoints[0];
       expect(checkpoint?.request.messages[1]?.role).toBe('assistant');
       expect(checkpoint?.request.messages[1]?.content).toBe('Hello world!');
+      expect(checkpoint?.request.messages[1]?.metadata?.model).toBe('oicunt.model.catalog-alpha');
     });
 
     it('does NOT checkpoint if stream is aborted or cancelled by caller', async () => {
