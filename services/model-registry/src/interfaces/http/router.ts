@@ -141,6 +141,13 @@ export function createHttpRouter(
         return;
       }
 
+      const metadataMatch = pathname.match(/^\/internal\/v1\/models\/([^/]+)\/metadata$/);
+      if (method === 'PUT' && metadataMatch && metadataMatch[1]) {
+        const modelId = decodeURIComponent(metadataMatch[1]);
+        await options.catalogController.handleUpdateModelMetadata(req, res, modelId, context);
+        return;
+      }
+
       // 5. Single Model Detail: GET /internal/v1/models/:canonicalModelId
       const singleModelMatch = pathname.match(/^\/internal\/v1\/models\/([^/]+)$/);
       if (method === 'GET' && singleModelMatch && singleModelMatch[1]) {

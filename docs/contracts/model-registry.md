@@ -418,15 +418,18 @@ All endpoints are strictly internal, authenticated service endpoints. The Model 
 
 All mutation endpoints require write authorization (`ai-platform-admin`) and mandate an actor and audit logging.
 
-| Endpoint                                                         | Method | Purpose                                                                | Mandatory Headers / Body                               |
-| ---------------------------------------------------------------- | :----: | ---------------------------------------------------------------------- | ------------------------------------------------------ |
-| `/internal/v1/models`                                            | `POST` | Registers a new canonical model (with optional `family`)               | `CreateCanonicalModelRequest`, `X-Actor-ID`            |
-| `/internal/v1/models/:canonicalModelId/versions`                 | `POST` | Publishes a new semantic model version                                 | `CreateModelVersionRequest`, `X-Actor-ID`              |
-| `/internal/v1/models/:canonicalModelId/versions/:version/status` | `PUT`  | Updates availability status (`available`, `maintenance`, `deprecated`) | `UpdateStatusRequest`, `X-Actor-ID`, `X-Change-Reason` |
-| `/internal/v1/models/:canonicalModelId/targets`                  | `POST` | Adds an execution target to a version                                  | `CreateModelTargetRequest`, `X-Actor-ID`               |
-| `/internal/v1/models/:canonicalModelId/targets/:targetId/status` | `PUT`  | Cordon / uncordon a specific target (enables failover)                 | `UpdateTargetStatusRequest`, `X-Actor-ID`              |
-| `/internal/v1/models/:canonicalModelId/routing-policy`           | `PUT`  | Updates routing policy configuration                                   | `UpdateRoutingPolicyRequest`, `X-Actor-ID`             |
-| `/internal/v1/models/:canonicalModelId/aliases`                  | `PUT`  | Updates or binds a model alias                                         | `SetModelAliasRequest`, `X-Actor-ID`                   |
+| Endpoint                                                         | Method | Purpose                                                                | Mandatory Headers / Body                                      |
+| ---------------------------------------------------------------- | :----: | ---------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `/internal/v1/models`                                            | `POST` | Registers a new canonical model (with optional `family`)               | `CreateCanonicalModelRequest`, `X-Actor-ID`                   |
+| `/internal/v1/models/:canonicalModelId/metadata`                 | `PUT`  | Updates public display name and description (catalog metadata only)    | `UpdateModelMetadataRequest`, `X-Actor-ID`, `X-Change-Reason` |
+| `/internal/v1/models/:canonicalModelId/versions`                 | `POST` | Publishes a new semantic model version                                 | `CreateModelVersionRequest`, `X-Actor-ID`                     |
+| `/internal/v1/models/:canonicalModelId/versions/:version/status` | `PUT`  | Updates availability status (`available`, `maintenance`, `deprecated`) | `UpdateStatusRequest`, `X-Actor-ID`, `X-Change-Reason`        |
+| `/internal/v1/models/:canonicalModelId/targets`                  | `POST` | Adds an execution target to a version                                  | `CreateModelTargetRequest`, `X-Actor-ID`                      |
+| `/internal/v1/models/:canonicalModelId/targets/:targetId/status` | `PUT`  | Cordon / uncordon a specific target (enables failover)                 | `UpdateTargetStatusRequest`, `X-Actor-ID`                     |
+| `/internal/v1/models/:canonicalModelId/routing-policy`           | `PUT`  | Updates routing policy configuration                                   | `UpdateRoutingPolicyRequest`, `X-Actor-ID`                    |
+| `/internal/v1/models/:canonicalModelId/aliases`                  | `PUT`  | Updates or binds a model alias                                         | `SetModelAliasRequest`, `X-Actor-ID`                          |
+
+`UpdateModelMetadataRequest` accepts exactly `displayName` and `description`. Both fields are required, trimmed, and length-checked in Unicode code points (`displayName` 1–128, `description` 1–512). Unknown, protected, null, blank, or overlong properties are rejected with `400 VALIDATION_FAILED` before any mutation. The metadata row update and its `UPDATE` audit event commit in one transaction; an audit failure rolls the metadata change back and leaves resolution caches untouched.
 
 ---
 

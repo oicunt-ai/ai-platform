@@ -141,9 +141,13 @@ export class CanonicalModel {
     this._updatedAt = new Date().toISOString();
   }
 
-  public updateMetadata(displayName: string, description: string): void {
+  public validateMetadata(displayName: string, description: string): void {
     this.validateDisplayName(displayName);
     this.validateDescription(description);
+  }
+
+  public updateMetadata(displayName: string, description: string): void {
+    this.validateMetadata(displayName, description);
     this._displayName = displayName.trim();
     this._description = description.trim();
     this._updatedAt = new Date().toISOString();
@@ -368,11 +372,20 @@ export class CanonicalModel {
     if (!displayName || typeof displayName !== 'string' || !displayName.trim()) {
       throw new ModelValidationError('Display name cannot be empty', 'displayName');
     }
+    // PostgreSQL VARCHAR(n) limits characters (code points), not UTF-16 units.
+    if (Array.from(displayName.trim()).length > 128) {
+      throw new ModelValidationError('Display name cannot exceed 128 characters', 'displayName');
+    }
   }
 
   private validateDescription(description: string): void {
     if (!description || typeof description !== 'string' || !description.trim()) {
       throw new ModelValidationError('Description cannot be empty', 'description');
+    }
+    // PostgreSQL TEXT has no practical limit, but catalog copy is deliberately
+    // bounded so responses and audit snapshots stay small.
+    if (Array.from(description.trim()).length > 512) {
+      throw new ModelValidationError('Description cannot exceed 512 characters', 'description');
     }
   }
 

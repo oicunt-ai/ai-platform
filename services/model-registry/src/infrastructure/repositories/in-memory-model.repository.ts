@@ -40,6 +40,12 @@ export class InMemoryModelRepository implements ModelRepositoryPort {
     this.models.set(model.id, this.cloneModel(model));
   }
 
+  public async updateMetadata(model: CanonicalModel, expectedVersionLock: number): Promise<void> {
+    // The in-memory clone already preserves versions, targets, routing and
+    // aliases, so the full save is equivalent to a metadata-only update.
+    await this.save(model, expectedVersionLock);
+  }
+
   public async exists(id: CanonicalModelId): Promise<boolean> {
     return this.models.has(id);
   }

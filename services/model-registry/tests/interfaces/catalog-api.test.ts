@@ -314,6 +314,294 @@ describe('HTTP Catalog API Integration & Authorization', () => {
     expect(json.data.targetVersion).toBe('v1.0.0');
   });
 
+  it('requires X-Change-Reason on metadata updates', async () => {
+    const res = await fetch(
+      `http://127.0.0.1:${port}/internal/v1/models/oicunt.model.catalog-alpha/metadata`,
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-service-name': 'ai-platform-admin',
+          'x-actor-id': 'admin-tester',
+        },
+        body: JSON.stringify({
+          displayName: 'Updated Intelligence',
+          description: 'Updated conversational model',
+        }),
+      },
+    );
+
+    expect(res.status).toBe(400);
+    const json = (await res.json()) as { error: { code: string; message: string } };
+    expect(json.error.code).toBe('VALIDATION_FAILED');
+    expect(json.error.message).toContain('X-Change-Reason');
+  });
+
+  it('rejects metadata updates with missing fields', async () => {
+    const res = await fetch(
+      `http://127.0.0.1:${port}/internal/v1/models/oicunt.model.catalog-alpha/metadata`,
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-service-name': 'ai-platform-admin',
+          'x-actor-id': 'admin-tester',
+          'x-change-reason': 'Refining public catalog copy',
+        },
+        body: JSON.stringify({
+          description: 'Updated conversational model',
+        }),
+      },
+    );
+
+    expect(res.status).toBe(400);
+    const json = (await res.json()) as { error: { code: string; message: string } };
+    expect(json.error.code).toBe('VALIDATION_FAILED');
+    expect(json.error.message).toContain('Display name');
+  });
+
+  it('accepts maximum-length metadata and rejects overlong values without mutation or audit', async () => {
+    const modelId = 'oicunt.model.metadata-limits';
+    const createRes = await fetch(`http://127.0.0.1:${port}/internal/v1/models`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-service-name': 'ai-platform-admin',
+        'x-actor-id': 'admin-tester',
+      },
+      body: JSON.stringify({
+        id: modelId,
+        displayName: 'Metadata Limits',
+        description: 'Probe model for metadata limits',
+        activeVersion: 'v1.0.0',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+
+    const maxDisplayName = 'N'.repeat(128);
+    const maxDescription = 'D'.repeat(512);
+    const acceptedRes = await fetch(
+      `http://127.0.0.1:${port}/internal/v1/models/${modelId}/metadata`,
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-service-name': 'ai-platform-admin',
+          'x-actor-id': 'admin-tester',
+          'x-change-reason': 'Metadata limits verification',
+        },
+        body: JSON.stringify({
+          displayName: maxDisplayName,
+          description: maxDescription,
+        }),
+      },
+    );
+    expect(acceptedRes.status).toBe(200);
+    const acceptedJson = (await acceptedRes.json()) as {
+      data: { displayName: string; description: string };
+    };
+    expect(acceptedJson.data.displayName).toBe(maxDisplayName);
+    expect(acceptedJson.data.description).toBe(maxDescription);
+
+    const beforeInvalid = (await modelRepo.findById(modelId))!;
+    const auditCountBeforeInvalid = (await auditRepo.listByEntity('canonical_model', modelId))
+      .length;
+
+    const overlongCases: Array<[string, { displayName: string; description: string }]> = [
+      ['display name', { displayName: 'N'.repeat(129), description: 'Valid description' }],
+      ['description', { displayName: 'Valid name', description: 'D'.repeat(513) }],
+    ];
+    for (const [label, body] of overlongCases) {
+      const res = await fetch(`http://127.0.0.1:${port}/internal/v1/models/${modelId}/metadata`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-service-name': 'ai-platform-admin',
+          'x-actor-id': 'admin-tester',
+          'x-change-reason': 'Metadata limits verification',
+        },
+        body: JSON.stringify(body),
+      });
+      expect(res.status, `overlong ${label}`).toBe(400);
+      const json = (await res.json()) as { error: { code: string } };
+      expect(json.error.code).toBe('VALIDATION_FAILED');
+    }
+
+    const afterInvalid = (await modelRepo.findById(modelId))!;
+    expect(afterInvalid.toJSON()).toEqual(beforeInvalid.toJSON());
+    expect((await auditRepo.listByEntity('canonical_model', modelId)).length).toBe(
+      auditCountBeforeInvalid,
+    );
+  });
+
+  it('rejects unknown and protected metadata properties mixed with valid fields', async () => {
+    const modelId = 'oicunt.model.metadata-limits';
+    const before = (await modelRepo.findById(modelId))!;
+    const auditCountBefore = (await auditRepo.listByEntity('canonical_model', modelId)).length;
+
+    const protectedExtras: Array<[string, Record<string, unknown>]> = [
+      ['id', { id: 'oicunt.model.evil' }],
+      ['versionLock', { versionLock: 999 }],
+      ['activeVersion', { activeVersion: 'v9.9.9' }],
+      ['targets', { targets: [] }],
+      ['capabilities', { capabilities: { reasoning: true } }],
+      ['status', { status: 'deprecated' }],
+      ['arbitrary', { arbitrary: true }],
+    ];
+
+    for (const [field, extras] of protectedExtras) {
+      const res = await fetch(`http://127.0.0.1:${port}/internal/v1/models/${modelId}/metadata`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-service-name': 'ai-platform-admin',
+          'x-actor-id': 'admin-tester',
+          'x-change-reason': 'Protected field verification',
+        },
+        body: JSON.stringify({
+          displayName: 'Attempted Change',
+          description: 'Attempted change description',
+          ...extras,
+        }),
+      });
+      expect(res.status, `extra field ${field}`).toBe(400);
+      const json = (await res.json()) as { error: { code: string; message: string } };
+      expect(json.error.code).toBe('VALIDATION_FAILED');
+      expect(json.error.message).toContain(field);
+    }
+
+    const arrayRes = await fetch(
+      `http://127.0.0.1:${port}/internal/v1/models/${modelId}/metadata`,
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-service-name': 'ai-platform-admin',
+          'x-actor-id': 'admin-tester',
+          'x-change-reason': 'Non-object body verification',
+        },
+        body: '[]',
+      },
+    );
+    expect(arrayRes.status).toBe(400);
+
+    const after = (await modelRepo.findById(modelId))!;
+    expect(after.toJSON()).toEqual(before.toJSON());
+    expect((await auditRepo.listByEntity('canonical_model', modelId)).length).toBe(
+      auditCountBefore,
+    );
+  });
+
+  it('rejects metadata updates from unauthenticated and read-only callers', async () => {
+    const modelId = 'oicunt.model.metadata-limits';
+    const url = `http://127.0.0.1:${port}/internal/v1/models/${modelId}/metadata`;
+    const body = JSON.stringify({
+      displayName: 'Unauthorized Change',
+      description: 'Unauthorized change description',
+    });
+
+    const missingServiceRes = await fetch(url, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    });
+    expect(missingServiceRes.status).toBe(401);
+    const missingServiceJson = (await missingServiceRes.json()) as {
+      error: { code: string };
+    };
+    expect(missingServiceJson.error.code).toBe('UNAUTHORIZED');
+
+    const readOnlyRes = await fetch(url, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-service-name': 'ai-orchestrator',
+        'x-actor-id': 'read-only-caller',
+        'x-change-reason': 'Should not be permitted',
+      },
+      body,
+    });
+    expect(readOnlyRes.status).toBe(403);
+    const readOnlyJson = (await readOnlyRes.json()) as { error: { code: string } };
+    expect(readOnlyJson.error.code).toBe('FORBIDDEN');
+  });
+
+  it('updates only catalog metadata via PUT /internal/v1/models/:id/metadata', async () => {
+    const before = (await modelRepo.findById('oicunt.model.catalog-alpha'))!;
+    const beforeVersionLock = before.versionLock;
+    const beforeVersion = before.getVersion('v1.0.0')!.toJSON();
+    const beforeTargets = before.getTargets().map((target) => target.toJSON());
+
+    const res = await fetch(
+      `http://127.0.0.1:${port}/internal/v1/models/oicunt.model.catalog-alpha/metadata`,
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-service-name': 'ai-platform-admin',
+          'x-actor-id': 'admin-tester',
+          'x-change-reason': 'Refining public catalog copy',
+        },
+        body: JSON.stringify({
+          displayName: 'Updated Intelligence',
+          description: 'Updated conversational model',
+        }),
+      },
+    );
+
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      data: {
+        displayName: string;
+        description: string;
+        versionLock: number;
+        versions: unknown[];
+        targets: unknown[];
+      };
+    };
+    expect(json.data.displayName).toBe('Updated Intelligence');
+    expect(json.data.description).toBe('Updated conversational model');
+    expect(json.data.versionLock).toBe(beforeVersionLock + 1);
+    expect(json.data.versions).toHaveLength(1);
+    expect(json.data.targets).toHaveLength(1);
+
+    const after = (await modelRepo.findById('oicunt.model.catalog-alpha'))!;
+    expect(after.getVersion('v1.0.0')!.toJSON()).toEqual(beforeVersion);
+    expect(after.getTargets().map((target) => target.toJSON())).toEqual(beforeTargets);
+
+    const auditEvents = await auditRepo.listByEntity(
+      'canonical_model',
+      'oicunt.model.catalog-alpha',
+    );
+    expect(auditEvents[0]?.action).toBe('UPDATE');
+    expect(auditEvents[0]?.actorId).toBe('admin-tester');
+
+    const repeatRes = await fetch(
+      `http://127.0.0.1:${port}/internal/v1/models/oicunt.model.catalog-alpha/metadata`,
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-service-name': 'ai-platform-admin',
+          'x-actor-id': 'admin-tester',
+          'x-change-reason': 'Refining public catalog copy',
+        },
+        body: JSON.stringify({
+          displayName: 'Updated Intelligence',
+          description: 'Updated conversational model',
+        }),
+      },
+    );
+    expect(repeatRes.status).toBe(200);
+    const repeated = (await modelRepo.findById('oicunt.model.catalog-alpha'))!;
+    expect(repeated.versionLock).toBe(after.versionLock);
+    const repeatedAuditEvents = await auditRepo.listByEntity(
+      'canonical_model',
+      'oicunt.model.catalog-alpha',
+    );
+    expect(repeatedAuditEvents).toHaveLength(auditEvents.length);
+  });
+
   it('GET /internal/v1/models/:id retrieves full canonical model detail', async () => {
     const res = await fetch(
       `http://127.0.0.1:${port}/internal/v1/models/oicunt.model.catalog-alpha`,

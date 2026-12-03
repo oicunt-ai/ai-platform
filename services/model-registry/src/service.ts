@@ -25,6 +25,7 @@ import {
   ListModelsUseCase,
   ResolveModelUseCase,
   SetModelAliasUseCase,
+  UpdateCanonicalModelMetadataUseCase,
   UpdateModelTargetStatusUseCase,
   UpdateModelVersionStatusUseCase,
   UpdateRoutingPolicyUseCase,
@@ -161,6 +162,12 @@ export class ModelRegistryService {
       this.auditRepository,
       this.cache,
     );
+    const updateCanonicalModelMetadataUseCase = new UpdateCanonicalModelMetadataUseCase(
+      this.modelRepository,
+      this.auditRepository,
+      this.cache,
+      unitOfWork,
+    );
     const createModelVersionUseCase = new CreateModelVersionUseCase(
       this.modelRepository,
       this.auditRepository,
@@ -200,6 +207,7 @@ export class ModelRegistryService {
       listModelsUseCase,
       getModelCatalogUseCase,
       createCanonicalModelUseCase,
+      updateCanonicalModelMetadataUseCase,
       createModelVersionUseCase,
       updateModelVersionStatusUseCase,
       createModelTargetUseCase,

@@ -21,6 +21,7 @@ import type {
   GetModelUseCase,
   ListModelsUseCase,
   SetModelAliasUseCase,
+  UpdateCanonicalModelMetadataUseCase,
   UpdateModelTargetStatusUseCase,
   UpdateModelVersionStatusUseCase,
   UpdateRoutingPolicyUseCase,
@@ -33,6 +34,7 @@ export interface CatalogControllerDependencies {
   readonly listModelsUseCase: ListModelsUseCase;
   readonly getModelCatalogUseCase: GetModelCatalogUseCase;
   readonly createCanonicalModelUseCase: CreateCanonicalModelUseCase;
+  readonly updateCanonicalModelMetadataUseCase: UpdateCanonicalModelMetadataUseCase;
   readonly createModelVersionUseCase: CreateModelVersionUseCase;
   readonly updateModelVersionStatusUseCase: UpdateModelVersionStatusUseCase;
   readonly createModelTargetUseCase: CreateModelTargetUseCase;
@@ -102,6 +104,29 @@ export class CatalogController {
     });
 
     sendJsonResponse(res, 201, model, context);
+  }
+
+  public async handleUpdateModelMetadata(
+    req: IncomingMessage,
+    res: ServerResponse,
+    canonicalModelId: string,
+    context: RequestContext,
+  ): Promise<void> {
+    this.assertActorId(context);
+    this.assertChangeReason(context);
+    const body = await parseJsonBody<unknown>(req, this.deps.maxBodySizeBytes);
+    const metadata = this.parseMetadataBody(body);
+
+    const updated = await this.deps.updateCanonicalModelMetadataUseCase.execute({
+      canonicalModelId: canonicalModelId as CanonicalModelId,
+      displayName: metadata.displayName,
+      description: metadata.description,
+      actorId: context.actorId!,
+      correlationId: context.correlationId,
+      reason: context.changeReason,
+    });
+
+    sendJsonResponse(res, 200, updated, context);
   }
 
   public async handleCreateVersion(
@@ -284,6 +309,23 @@ export class CatalogController {
     });
 
     sendJsonResponse(res, 200, alias, context);
+  }
+
+  private parseMetadataBody(body: unknown): { displayName: string; description: string } {
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+      throw new ModelValidationError('Request body must be a JSON object', 'body');
+    }
+
+    const allowedFields = new Set(['displayName', 'description']);
+    const unsupportedFields = Object.keys(body).filter((field) => !allowedFields.has(field));
+    if (unsupportedFields.length > 0) {
+      throw new ModelValidationError(
+        `Unsupported metadata field(s): ${unsupportedFields.join(', ')}. Only displayName and description may be updated`,
+        unsupportedFields[0],
+      );
+    }
+
+    return body as { displayName: string; description: string };
   }
 
   private assertActorId(context: RequestContext): void {

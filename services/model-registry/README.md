@@ -202,7 +202,13 @@ The service requires a dedicated PostgreSQL database with exclusive ownership of
 
 ### Running Migrations
 
-Migrations execute automatically via `DatabaseMigrator.runMigrations()` during service startup, or programmatically in CI/deployment pipelines.
+Migrations are explicit: routine service startup verifies the schema but never applies DDL. Build the service, then run the owning command from the repository root:
+
+```powershell
+pnpm --filter @oicunt-ai/service-model-registry migrate
+```
+
+The command requires an explicitly configured destination through `REGISTRY_DB_*` (or `DATABASE_*`) variables, refuses a database other than `oicunt_ai`, and applies the versioned SQL under an advisory lock. The same explicit pattern applies to Memory and the Model Gateway outbox.
 
 ---
 

@@ -28,6 +28,15 @@ export interface CreateCanonicalModelDto {
   readonly reason?: string | undefined;
 }
 
+export interface UpdateCanonicalModelMetadataDto {
+  readonly canonicalModelId: CanonicalModelId;
+  readonly displayName: string;
+  readonly description: string;
+  readonly actorId: string;
+  readonly correlationId: string;
+  readonly reason?: string | undefined;
+}
+
 export interface CreateModelVersionDto {
   readonly canonicalModelId: CanonicalModelId;
   readonly version: string;

@@ -5,8 +5,14 @@ import { PostgresUnitOfWork } from '../../src/infrastructure/database/unit-of-wo
 import { PostgresModelRepository } from '../../src/infrastructure/repositories/postgres-model.repository.js';
 import { PostgresAuditRepository } from '../../src/infrastructure/repositories/postgres-audit.repository.js';
 import { InMemoryModelCache } from '../../src/infrastructure/cache/in-memory-model-cache.js';
-import { UpdateRoutingPolicyUseCase } from '../../src/application/use-cases/index.js';
+import {
+  UpdateCanonicalModelMetadataUseCase,
+  UpdateRoutingPolicyUseCase,
+} from '../../src/application/use-cases/index.js';
 import type { AuditRepositoryPort } from '../../src/application/ports/audit-repository.port.js';
+import type { ModelCachePort } from '../../src/application/ports/model-cache.port.js';
+import type { ModelResolutionResponse } from '../../src/application/dtos/resolution.dto.js';
+import type { CanonicalModelId } from '@oicunt-ai/model-types';
 import {
   CanonicalModel,
   ModelVersion,
@@ -15,6 +21,26 @@ import {
   AuditEvent,
   OptimisticLockError,
 } from '../../src/domain/index.js';
+
+class TrackingCache implements ModelCachePort {
+  public readonly invalidations: CanonicalModelId[] = [];
+
+  public async getResolution(): Promise<ModelResolutionResponse | null> {
+    return null;
+  }
+
+  public async setResolution(): Promise<void> {
+    // No-op: these tests only assert invalidation behavior.
+  }
+
+  public async invalidateModel(canonicalModelId: CanonicalModelId): Promise<void> {
+    this.invalidations.push(canonicalModelId);
+  }
+
+  public async clear(): Promise<void> {
+    this.invalidations.length = 0;
+  }
+}
 
 describe('Real PostgreSQL Integration Test Suite', () => {
   let instance: TestPostgresInstance | null = null;
@@ -168,6 +194,34 @@ describe('Real PostgreSQL Integration Test Suite', () => {
     expect(retrieved?.getAliases()).toHaveLength(2);
     expect(retrieved?.getAlias('latest')).toBeDefined();
     expect(retrieved?.getAlias('preview', 'tenant-enterprise-99')).toBeDefined();
+  });
+
+  it('updates only canonical metadata and preserves models, versions, targets, policies and aliases', async () => {
+    if (!instance) return;
+
+    const before = (await modelRepo.findById('oicunt.model.catalog-alpha'))!;
+    const expectedLock = before.versionLock;
+    const beforeVersions = before.getVersions().map((version) => version.toJSON());
+    const beforeTargets = before.getTargets().map((target) => target.toJSON());
+    const beforeAliases = before.getAliases().map((alias) => alias.toJSON());
+    const beforeRoutingPolicy = before.routingPolicy.toJSON();
+
+    before.updateMetadata('General Intelligence Updated', 'Updated conversational model');
+    before.incrementVersionLock();
+    await modelRepo.updateMetadata(before, expectedLock);
+
+    const updated = (await modelRepo.findById('oicunt.model.catalog-alpha'))!;
+    expect(updated.displayName).toBe('General Intelligence Updated');
+    expect(updated.description).toBe('Updated conversational model');
+    expect(updated.versionLock).toBe(expectedLock + 1);
+    expect(updated.getVersions().map((version) => version.toJSON())).toEqual(beforeVersions);
+    expect(updated.getTargets().map((target) => target.toJSON())).toEqual(beforeTargets);
+    expect(updated.getAliases().map((alias) => alias.toJSON())).toEqual(beforeAliases);
+    expect(updated.routingPolicy.toJSON()).toEqual(beforeRoutingPolicy);
+
+    await expect(modelRepo.updateMetadata(before, expectedLock)).rejects.toThrow(
+      OptimisticLockError,
+    );
   });
 
   it('handles global and tenant-specific alias upserts without constraint collision', async () => {
@@ -439,5 +493,120 @@ describe('Real PostgreSQL Integration Test Suite', () => {
       before?.routingPolicy.maxFallbackAttempts,
     );
     expect(after?.versionLock).toBe(before?.versionLock);
+  });
+
+  it('commits a canonical metadata update and its audit record in one transaction', async () => {
+    if (!instance) return;
+
+    const probeId = 'oicunt.model.metadata-atomicity-probe';
+    await modelRepo.save(
+      new CanonicalModel({
+        id: probeId,
+        displayName: 'Metadata Atomicity Probe',
+        description: 'Probe model for metadata audit atomicity',
+        activeVersion: 'v1.0.0',
+      }),
+    );
+
+    const cache = new TrackingCache();
+    const useCase = new UpdateCanonicalModelMetadataUseCase(
+      modelRepo,
+      auditRepo,
+      cache,
+      new PostgresUnitOfWork(instance.pool),
+    );
+    const before = (await modelRepo.findById(probeId))!;
+    const auditCountBefore = (await auditRepo.listByEntity('canonical_model', probeId)).length;
+
+    const updated = await useCase.execute({
+      canonicalModelId: probeId,
+      displayName: 'Metadata Atomicity Probe Updated',
+      description: 'Updated probe model description',
+      actorId: 'ops-pg',
+      correlationId: 'trace-pg-metadata',
+      reason: 'Metadata atomicity verification',
+    });
+
+    expect(updated.displayName).toBe('Metadata Atomicity Probe Updated');
+    const after = (await modelRepo.findById(probeId))!;
+    expect(after.displayName).toBe('Metadata Atomicity Probe Updated');
+    expect(after.description).toBe('Updated probe model description');
+    expect(after.versionLock).toBe(before.versionLock + 1);
+    expect(cache.invalidations).toEqual([probeId]);
+
+    const events = await auditRepo.listByEntity('canonical_model', probeId);
+    expect(events).toHaveLength(auditCountBefore + 1);
+    expect(events[0]?.action).toBe('UPDATE');
+    expect(events[0]?.actorId).toBe('ops-pg');
+    expect(events[0]?.reason).toBe('Metadata atomicity verification');
+    expect(events[0]?.beforeState?.['displayName']).toBe(before.displayName);
+    expect(events[0]?.afterState['displayName']).toBe('Metadata Atomicity Probe Updated');
+
+    const lockAfterUpdate = after.versionLock;
+    await useCase.execute({
+      canonicalModelId: probeId,
+      displayName: 'Metadata Atomicity Probe Updated',
+      description: 'Updated probe model description',
+      actorId: 'ops-pg',
+      correlationId: 'trace-pg-metadata-noop',
+      reason: 'Identical metadata verification',
+    });
+
+    const repeated = (await modelRepo.findById(probeId))!;
+    expect(repeated.versionLock).toBe(lockAfterUpdate);
+    expect(repeated.updatedAt).toBe(after.updatedAt);
+    expect((await auditRepo.listByEntity('canonical_model', probeId)).length).toBe(
+      auditCountBefore + 1,
+    );
+    expect(cache.invalidations).toEqual([probeId]);
+  });
+
+  it('rolls the metadata update back when the audit insert fails and keeps caches intact', async () => {
+    if (!instance) return;
+
+    const probeId = 'oicunt.model.metadata-atomicity-probe';
+    const before = (await modelRepo.findById(probeId))!;
+    const auditCountBefore = (await auditRepo.listByEntity('canonical_model', probeId)).length;
+
+    const failingAudit: AuditRepositoryPort = {
+      async append() {
+        throw new Error('audit insert failed');
+      },
+      async listByEntity() {
+        return [];
+      },
+      async listRecent() {
+        return [];
+      },
+    };
+    const cache = new TrackingCache();
+
+    const useCase = new UpdateCanonicalModelMetadataUseCase(
+      modelRepo,
+      failingAudit,
+      cache,
+      new PostgresUnitOfWork(instance.pool),
+    );
+
+    await expect(
+      useCase.execute({
+        canonicalModelId: probeId,
+        displayName: 'Should Not Persist',
+        description: 'This metadata update must roll back',
+        actorId: 'ops-pg',
+        correlationId: 'trace-pg-metadata-failure',
+        reason: 'Forced audit failure verification',
+      }),
+    ).rejects.toThrow('audit insert failed');
+
+    const after = (await modelRepo.findById(probeId))!;
+    expect(after.displayName).toBe(before.displayName);
+    expect(after.description).toBe(before.description);
+    expect(after.versionLock).toBe(before.versionLock);
+    expect(after.updatedAt).toBe(before.updatedAt);
+    expect((await auditRepo.listByEntity('canonical_model', probeId)).length).toBe(
+      auditCountBefore,
+    );
+    expect(cache.invalidations).toEqual([]);
   });
 });

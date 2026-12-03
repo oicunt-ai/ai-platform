@@ -5,6 +5,7 @@ import {
   ModelAlias,
   ModelTarget,
   ModelVersion,
+  ModelNotFoundError,
   OptimisticLockError,
   RoutingPolicy,
 } from '../../domain/index.js';
@@ -551,6 +552,32 @@ export class PostgresModelRepository implements ModelRepositoryPort {
         }
       }
     });
+  }
+
+  /**
+   * Updates only the canonical model metadata row. Versions, targets, routing
+   * policies and aliases are left untouched.
+   */
+  public async updateMetadata(model: CanonicalModel, expectedVersionLock: number): Promise<void> {
+    const updated = await this.db.query<{ version_lock: number }>(
+      `UPDATE model_registry.canonical_models
+       SET display_name = $2, description = $3, version_lock = $4, updated_at = NOW()
+       WHERE id = $1 AND version_lock = $5
+       RETURNING version_lock`,
+      [model.id, model.displayName, model.description, model.versionLock, expectedVersionLock],
+    );
+
+    if (updated.rowCount === 0) {
+      const current = await this.db.query<{ version_lock: number }>(
+        'SELECT version_lock FROM model_registry.canonical_models WHERE id = $1',
+        [model.id],
+      );
+      const actualVersionLock = current.rows[0]?.version_lock;
+      if (actualVersionLock === undefined) {
+        throw new ModelNotFoundError(model.id);
+      }
+      throw new OptimisticLockError(model.id, expectedVersionLock, actualVersionLock);
+    }
   }
 
   public async exists(id: CanonicalModelId): Promise<boolean> {
