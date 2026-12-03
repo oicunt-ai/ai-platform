@@ -1,142 +1,55 @@
 # OICUNT AI Platform
 
-[![CI](https://github.com/oicunt-ai/ai-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/oicunt-ai/ai-platform/actions/workflows/ci.yml)
-[![Node.js](https://img.shields.io/badge/Node.js-22%20LTS-brightgreen)](https://nodejs.org/)
-[![pnpm](https://img.shields.io/badge/pnpm-12.x-orange)](https://pnpm.io/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.7-blue)](https://www.typescriptlang.org/)
+OICUNT AI Platform is the AI execution layer behind BILLY. The current BILLY runtime uses the five services below; other agent, MCP, document and embedding components in this repository are extensions and are not part of BILLY's core chat path. The application has been verified locally, not publicly deployed.
 
-Production monorepo for the **OICUNT AI Platform**, owning all AI-specific infrastructure, models, agents, tools, and execution runtimes for the OICUNT enterprise ecosystem.
+## Core chat path
 
----
-
-## 1. Architectural Role & Boundary
-
-The OICUNT enterprise separates concerns between two primary repositories:
-
-- **[`platform`](https://github.com/oicunt-ai/platform)**: Owns company-wide capabilities including user authentication (AuthN), public API Gateway, tenant management, billing, subscriptions, products, usage metering, relational databases, and enterprise events.
-- **[`ai-platform`](https://github.com/oicunt-ai/ai-platform)** (This Repository): Owns **AI-specific infrastructure and capabilities**, including AI workflow orchestration, canonical model catalogs, vendor model dispatch, tool execution runtimes, autonomous agents, Model Context Protocol (MCP) integration, vector embedding pipelines, and GenAI observability.
-- **BILLY**: BILLY is the OICUNT AI Assistant product—a separate product repository that consumes platform and ai-platform capabilities. BILLY is not a billing system.
-
-```
-┌─────────────────────────────────┐
-│     OICUNT Company Platform     │  (Auth, API Gateway, Billing, Enterprise DBs)
-└────────────────┬────────────────┘
-                 │ Trusted Ingress Boundary
-                 ▼
-┌─────────────────────────────────┐
-│       OICUNT AI Platform        │  (Orchestrator, Model Gateway, Agents, MCP)
-└────────────────┬────────────────┘
-                 │ Outbound Provider Boundary
-                 ▼
-┌─────────────────────────────────┐
-│    Upstream Model Providers     │  (upstream provider, OpenAI, Google Gemini, Bedrock)
-└─────────────────────────────────┘
+```text
+BILLY BFF -> Platform Gateway -> AI Orchestrator
+                                  |-> Model Registry
+                                  |-> Memory
+                                  |-> Inference -> Model Gateway -> provider
+                                                    |
+                                                    +-> durable outbox -> RabbitMQ -> Platform Usage
 ```
 
-> [!IMPORTANT]
-> This repository is strictly independent from the company platform repository. Company-wide services, authentication handlers, and generic business logic must **never** be duplicated here.
+| Service         | Responsibility                                                                                                                       |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Model Registry  | Canonical model IDs, capabilities, availability and provider targets                                                                 |
+| AI Orchestrator | Resolves a model, hydrates conversation context, coordinates the turn and persists checkpoints with model attribution                |
+| Inference       | Executes the resolved AI request within the configured budget                                                                        |
+| Model Gateway   | Dispatches to a credentialed provider adapter, normalizes responses, applies timeout/retry/circuit-breaker policy and captures usage |
+| Memory          | Tenant-scoped conversation and message persistence with history pagination                                                           |
 
----
+Provider keys are passed only to the Model Gateway process. The provider adapter boundary contains vendor request parameters, unary and streaming transports, usage and finish-reason normalization, and error mapping. Streaming cancellation propagates through the request chain. Reasoning is hidden unless explicitly permitted; raw thinking delimiters are filtered before visible output. The Model Gateway records provider-reported usage in a durable outbox, which can drain after RabbitMQ recovers. Missing measurements are marked unknown rather than presented as measured tokens.
 
-## 2. Repository Layout
+## Current model catalog
 
-```
-ai-platform/
-├── .github/                 # GitHub Actions workflows & CI quality gates
-├── docs/                    # Architecture and developer documentation
-│   ├── architecture.md      # Platform architecture specifications & boundary contracts
-│   └── development.md       # Development setup, standards, and workflow guide
-├── infrastructure/          # Infrastructure as Code (IaC) & container definitions
-│   ├── docker/              # Multi-stage Dockerfile definitions
-│   ├── helm/                # Service & worker Helm charts
-│   ├── kubernetes/          # Kubernetes workload manifests & overlays
-│   └── terraform/           # Dedicated cloud AI infrastructure modules
-├── packages/                # Foundational domain contracts & shared libraries
-│   ├── agent-types/         # Agent configs, loops, state machines, and steps
-│   ├── ai-types/            # Universal chat messages, completions, and streaming events
-│   ├── mcp-types/           # Model Context Protocol (MCP) specifications
-│   ├── model-types/         # Canonical model catalog, capabilities, and token usage
-│   ├── observability/       # GenAI OpenTelemetry metrics and tracing contracts
-│   └── tool-types/          # Tool schemas, execution parameters, and result types
-├── providers/               # Upstream model provider adapter boundary (anti-corruption layer)
-├── services/                # Autonomous AI microservices (Orchestrator, Model Gateway, etc.)
-├── workers/                 # Asynchronous background workers & batch processors
-│   ├── agent-jobs/          # Background multi-step autonomous agent runs
-│   ├── document-processing/ # Document parsing, text extraction, and semantic chunking
-│   └── embeddings/          # High-throughput vector embedding generation
-├── scripts/                 # Operations, maintenance, and verification scripts
-├── templates/               # Reusable AI service blueprints & templates
-│   └── service/             # Canonical microservice starter template
-└── tests/                   # Monorepo integration and foundation tests
-```
+The Registry dynamically exposes available models to BILLY. These seven models were live verified in earlier local integration phases. Availability remains subject to provider access and free-tier quotas.
 
----
+| Provider   | Selectable model      | Upstream ID            |
+| ---------- | --------------------- | ---------------------- |
+| Groq       | GPT-OSS 20B           | openai/gpt-oss-20b     |
+| Groq       | GPT-OSS 120B          | openai/gpt-oss-120b    |
+| Groq       | Qwen 3.8 27B          | qwen/qwen3.8-27b       |
+| Google     | Gemini 3.5 Flash Lite | gemini-3.5-flash-lite  |
+| Google     | Gemma 4 31B           | gemma-4-31b-it         |
+| Google     | Gemma 4 26B           | gemma-4-26b-a4b-it     |
+| NVIDIA NIM | Laguna XS 2.1         | poolside/laguna-xs-2.1 |
 
-## 3. Shared Packages
+Maintenance entries cannot be selected for new execution: Gemini 4 Hydrogen and Gemini 3.8 Flash returned provider HTTP 503 in the prior live checks; GLM 5.3 Flash timed out in direct prototype streaming checks; Kimi K2.6 was absent from the authenticated NVIDIA catalog. Maintenance status is preserved pending new evidence. No fallback silently substitutes a different canonical model. See [provider operations](providers/README.md) for signed, repeatable registration.
 
-All shared packages are pure, strictly typed, and have zero external runtime dependencies:
+## Local development
 
-| Package                                              | Workspace Name             | Purpose                                                                           |
-| ---------------------------------------------------- | -------------------------- | --------------------------------------------------------------------------------- |
-| [`packages/model-types`](./packages/model-types)     | `@oicunt-ai/model-types`   | Canonical model identifiers, capabilities, limits, pricing, and token metrics     |
-| [`packages/ai-types`](./packages/ai-types)           | `@oicunt-ai/ai-types`      | Universal message parts, chat structures, normalized completions, and SSE streams |
-| [`packages/tool-types`](./packages/tool-types)       | `@oicunt-ai/tool-types`    | Tool parameter JSON schemas, execution contexts, and tool execution contracts     |
-| [`packages/agent-types`](./packages/agent-types)     | `@oicunt-ai/agent-types`   | Declarative agent configurations, execution states, and intermediate step traces  |
-| [`packages/mcp-types`](./packages/mcp-types)         | `@oicunt-ai/mcp-types`     | Model Context Protocol specifications, framing, resources, prompts, and tools     |
-| [`packages/observability`](./packages/observability) | `@oicunt-ai/observability` | OpenTelemetry GenAI semantic conventions, token metrics, and tracer test doubles  |
+Keep platform, ai-platform and billy as sibling directories. Use Node.js, pnpm, Docker Desktop, the existing PostgreSQL/RabbitMQ Compose configuration, and this repository's ignored .env file. The launcher source is tracked at billy/scripts/oicunt-dev.ps1 and must be copied into the parent OICUNT directory before use. It starts the existing service scripts, checks readiness and owns the process trees; startup does not run migrations, seed data or register models. Provider keys belong only in ai-platform/.env. See billy/docs/local-startup.md for prerequisites, migrations and registration commands. Do not commit credentials.
 
----
-
-## 4. Getting Started
-
-### Prerequisites
-
-- **Node.js**: `22.x` (LTS) or `>=20.0.0`
-- **pnpm**: `12.x` or `>=9.0.0`
-- **Git**: `2.40+`
-
-### Installation & Verification
-
-```bash
-# Install workspace dependencies
-pnpm install
-
-# Run the complete verification suite
-pnpm verify
+```powershell
+pnpm install --frozen-lockfile
+pnpm build
+pnpm type-check
+pnpm lint
+pnpm test
+pnpm format:check
 ```
 
----
-
-## 5. Development Commands
-
-| Command             | Action                                                                       |
-| ------------------- | ---------------------------------------------------------------------------- |
-| `pnpm build`        | Compile packages using TypeScript project references (`tsc -b`)              |
-| `pnpm format:check` | Verify formatting across all files with Prettier                             |
-| `pnpm format`       | Auto-format all files                                                        |
-| `pnpm lint`         | Run ESLint static analysis                                                   |
-| `pnpm lint:fix`     | Run ESLint and automatically fix issues                                      |
-| `pnpm type-check`   | Run monorepo-wide type checking (`tsc -p tsconfig.typecheck.json`)           |
-| `pnpm test`         | Execute the Vitest test suite                                                |
-| `pnpm clean`        | Clean all build outputs (`dist/`, `coverage/`, `.tsbuildinfo`)               |
-| `pnpm verify`       | Run all quality gates locally (format check, lint, build, type check, tests) |
-
----
-
-## 6. Continuous Integration
-
-The repository runs automated GitHub Actions CI (`.github/workflows/ci.yml`) on every push and pull request to `main`:
-
-1. Dependency installation (`pnpm install --frozen-lockfile`)
-2. Format validation (`pnpm format:check`)
-3. Static linting (`pnpm lint`)
-4. Type checking (`pnpm type-check`)
-5. Test suite execution (`pnpm test`)
-6. Package compilation (`pnpm build`)
-
----
-
-## 7. Further Documentation
-
-- **[Architecture Specification](docs/architecture.md)**: Comprehensive system context, boundary definitions, future service roadmap, and dependency direction.
-- **[Development Guide](docs/development.md)**: Contributor onboarding, local setup, package creation, and testing guidelines.
+CI uses the same checks and a pinned Platform Gateway dependency for the cross-repository integration test. See [.github/workflows/ci.yml](.github/workflows/ci.yml), [architecture](docs/architecture.md) and [development](docs/development.md).
