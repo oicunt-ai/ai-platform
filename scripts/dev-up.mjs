@@ -112,10 +112,15 @@ async function main() {
     }
   };
 
+  const {
+    GEMINI_API_KEY: _geminiApiKey,
+    NVIDIA_API_KEY: _nvidiaApiKey,
+    ...inheritedEnv
+  } = process.env;
   const spawnService = (spec, childEnv) => {
     const child = spawn(process.execPath, [join(REPO_ROOT, spec.packageDir, spec.entry)], {
       cwd: join(REPO_ROOT, spec.packageDir),
-      env: { ...process.env, ...childEnv },
+      env: { ...inheritedEnv, ...childEnv },
       stdio: ['ignore', 'pipe', 'pipe'],
       // Stay attached to the console on every platform. On Windows a detached
       // (or hidden/no-console) child does not receive Ctrl+C and survives its

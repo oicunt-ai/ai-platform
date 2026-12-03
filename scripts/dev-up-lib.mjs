@@ -189,7 +189,13 @@ export function buildChildEnv(spec, ctx) {
     overlay['MEMORY_BASE_URL'] = env['MEMORY_BASE_URL'] ?? serviceBaseUrl(3005);
   }
   if (spec.providerPassthrough === true) {
-    for (const name of ['GROQ_API_KEY', 'GROQ_BASE_URL', 'RABBITMQ_URL']) {
+    for (const name of [
+      'GROQ_API_KEY',
+      'GROQ_BASE_URL',
+      'GEMINI_API_KEY',
+      'NVIDIA_API_KEY',
+      'RABBITMQ_URL',
+    ]) {
       if (env[name] !== undefined) {
         overlay[name] = env[name];
       }

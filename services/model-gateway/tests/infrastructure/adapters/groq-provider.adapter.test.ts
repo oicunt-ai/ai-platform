@@ -159,6 +159,18 @@ describe('GroqProviderAdapter', () => {
     ]);
   });
 
+  it('does not certify incomplete provider usage as measured', async () => {
+    mockFetchOnce({ ...successBody, usage: { prompt_tokens: 4, completion_tokens: 2 } });
+    const adapter = new GroqProviderAdapter({ apiKey: 'test-groq-key' });
+    const result = await adapter.executeUnary(createRequest());
+    expect(result.usage).toMatchObject({
+      promptTokens: 4,
+      completionTokens: 2,
+      totalTokens: 0,
+      usageSource: 'unknown',
+    });
+  });
+
   it('forwards the effort hint as reasoning_effort when present', async () => {
     let capturedBody: Record<string, unknown> = {};
     globalThis.fetch = vi.fn(async (_url: string, init: RequestInit) => {
@@ -169,6 +181,30 @@ describe('GroqProviderAdapter', () => {
     const adapter = new GroqProviderAdapter({ apiKey: 'test-groq-key' });
     await adapter.executeUnary(createRequest({ effort: 'low' }));
     expect(capturedBody['reasoning_effort']).toBe('low');
+  });
+
+  it('requests separate Qwen reasoning and uses its completion token parameter', async () => {
+    const fetchMock = vi.fn(
+      async (_url: string | URL | Request, _init?: RequestInit) =>
+        new Response(JSON.stringify(successBody)),
+    );
+    globalThis.fetch = fetchMock;
+    const request = createRequest({ effort: 'low' });
+    const adapter = new GroqProviderAdapter({ apiKey: 'test-groq-key' });
+
+    await adapter.executeUnary({
+      ...request,
+      target: createTarget({ upstreamModelId: 'qwen/qwen3.8-27b' }),
+    });
+
+    const body = JSON.parse(fetchMock.mock.calls[0]![1]?.body as string);
+    expect(body).toMatchObject({
+      model: 'qwen/qwen3.8-27b',
+      reasoning_format: 'parsed',
+      reasoning_effort: 'low',
+      max_completion_tokens: 1024,
+    });
+    expect(body).not.toHaveProperty('max_tokens');
   });
 
   it('reads the API key from GROQ_API_KEY and reports health accordingly', async () => {
@@ -324,6 +360,19 @@ describe('GroqProviderAdapter', () => {
         usageSource: 'unknown',
       });
     }
+  });
+
+  it('does not certify a partial stream usage frame', async () => {
+    mockStreamSse([
+      'data: {"choices":[{"index":0,"delta":{"content":"Hi"}}]}\n\n',
+      'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1}}\n\n',
+    ]);
+    const adapter = new GroqProviderAdapter({ apiKey: 'k' });
+    const events = [];
+    for await (const event of adapter.executeStream(createRequest())) events.push(event);
+    const finish = events.at(-1);
+    expect(finish?.event).toBe('finish');
+    if (finish?.event === 'finish') expect(finish.data.usage.usageSource).toBe('unknown');
   });
 
   it('aborts streaming when the cancellation signal fires', async () => {

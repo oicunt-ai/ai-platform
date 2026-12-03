@@ -3,6 +3,11 @@ import { loadModelGatewayConfig, type ModelGatewayConfig } from './config.js';
 import type { AdapterRegistryPort } from './application/ports/adapter-registry.port.js';
 import type { CircuitBreakerStorePort } from './application/ports/circuit-breaker-store.port.js';
 import { InMemoryAdapterRegistry } from './infrastructure/adapters/in-memory-adapter-registry.js';
+import {
+  GoogleProviderAdapter,
+  verifyGoogleCredentials,
+} from './infrastructure/adapters/google/google-provider.adapter.js';
+import { NvidiaProviderAdapter } from './infrastructure/adapters/nvidia/nvidia-provider.adapter.js';
 import { GroqProviderAdapter } from './infrastructure/adapters/groq/index.js';
 import { InMemoryCircuitBreakerStore } from './infrastructure/circuit-breaker/in-memory-circuit-breaker-store.js';
 import { JsonLogger } from './infrastructure/logging/logger.js';
@@ -64,6 +69,7 @@ export interface ModelGatewayDependencies {
 export class ModelGatewayService {
   private readonly config: ModelGatewayConfig;
   private readonly adapterRegistry: AdapterRegistryPort;
+  private readonly geminiApiKey?: string;
   private readonly circuitBreakerStore: CircuitBreakerStorePort;
   private readonly logger: JsonLogger;
   private readonly dispatchUseCase: DispatchModelUseCase;
@@ -90,6 +96,10 @@ export class ModelGatewayService {
 
     this.adapterRegistry = dependencies.adapterRegistry ?? new InMemoryAdapterRegistry();
     if (!dependencies.adapterRegistry) {
+      const nvidiaApiKey = this.config.nvidiaApiKey?.trim();
+      if (nvidiaApiKey) this.adapterRegistry.register(new NvidiaProviderAdapter(nvidiaApiKey));
+      const key = this.config.geminiApiKey?.trim();
+      if (key) this.geminiApiKey = key;
       // Register the Groq adapter only when credentials are configured.
       // Without GROQ_API_KEY the gateway honestly reports not-ready.
       const groqApiKey = this.config.groq?.apiKey;
@@ -350,6 +360,13 @@ export class ModelGatewayService {
         throw new Error(
           `[model-gateway] refusing to start with an unverifiable metering outbox schema: ${report.problems.join('; ')}`,
         );
+      }
+    }
+    if (this.geminiApiKey && !this.adapterRegistry.getAdapter('google')) {
+      if (await verifyGoogleCredentials(this.geminiApiKey)) {
+        this.adapterRegistry.register(new GoogleProviderAdapter(this.geminiApiKey));
+      } else {
+        this.logger.warn('Google adapter disabled: credential verification failed');
       }
     }
     await this.usagePublisher?.start();

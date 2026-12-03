@@ -29,6 +29,10 @@ export interface GroqAdapterConfig {
   readonly defaultTimeoutMs?: number | undefined;
 }
 
+function tokenCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
 /**
  * Concrete provider adapter for the Groq OpenAI-compatible Chat Completions API.
  * Credentials, HTTP transport, and schema normalization stay strictly within
@@ -126,9 +130,11 @@ export class GroqProviderAdapter implements IProviderAdapter {
     }
 
     const latencyMs = Date.now() - startTime;
-    const usageSeen = data.usage !== undefined && data.usage !== null;
-    const promptTokens = data.usage?.prompt_tokens ?? 0;
-    const completionTokens = data.usage?.completion_tokens ?? 0;
+    const promptTokens = tokenCount(data.usage?.prompt_tokens);
+    const completionTokens = tokenCount(data.usage?.completion_tokens);
+    const totalTokens = tokenCount(data.usage?.total_tokens);
+    const usageComplete =
+      promptTokens !== undefined && completionTokens !== undefined && totalTokens !== undefined;
 
     return {
       completionId: request.completionId,
@@ -139,12 +145,12 @@ export class GroqProviderAdapter implements IProviderAdapter {
       },
       finishReason: this.mapFinishReason(choice.finish_reason),
       usage: {
-        promptTokens,
-        completionTokens,
-        totalTokens: data.usage?.total_tokens ?? promptTokens + completionTokens,
-        reasoningTokens: data.usage?.completion_tokens_details?.reasoning_tokens,
-        cachedTokens: data.usage?.prompt_tokens_details?.cached_tokens,
-        usageSource: usageSeen ? ('provider' as const) : ('unknown' as const),
+        promptTokens: promptTokens ?? 0,
+        completionTokens: completionTokens ?? 0,
+        totalTokens: totalTokens ?? 0,
+        reasoningTokens: tokenCount(data.usage?.completion_tokens_details?.reasoning_tokens),
+        cachedTokens: tokenCount(data.usage?.prompt_tokens_details?.cached_tokens),
+        usageSource: usageComplete ? ('provider' as const) : ('unknown' as const),
       },
       latencyMs,
     };
@@ -216,15 +222,11 @@ export class GroqProviderAdapter implements IProviderAdapter {
     const reader = response.body.getReader();
     const decoder = new TextDecoder('utf-8');
     let buffer = '';
-    let promptTokens = 0;
-    let completionTokens = 0;
+    let promptTokens: number | undefined;
+    let completionTokens: number | undefined;
     let totalTokens: number | undefined;
     let reasoningTokens: number | undefined;
     let cachedTokens: number | undefined;
-    // Provenance: true once any provider usage object has been observed.
-    // Without it the counts below are defaults, not measurements, and
-    // metering must treat them as unconfirmed (usageSource 'unknown').
-    let usageSeen = false;
     let finishReason: FinishReason = 'stop';
 
     try {
@@ -272,16 +274,19 @@ export class GroqProviderAdapter implements IProviderAdapter {
             // Attach last-known provider usage when observed so metering can
             // record confirmed counts; omit it otherwise (unknown usage must
             // never be invented).
-            const errorUsage = usageSeen
-              ? {
-                  promptTokens,
-                  completionTokens,
-                  totalTokens: totalTokens ?? promptTokens + completionTokens,
-                  reasoningTokens,
-                  cachedTokens,
-                  usageSource: 'provider' as const,
-                }
-              : undefined;
+            const errorUsage =
+              promptTokens !== undefined &&
+              completionTokens !== undefined &&
+              totalTokens !== undefined
+                ? {
+                    promptTokens,
+                    completionTokens,
+                    totalTokens,
+                    reasoningTokens,
+                    cachedTokens,
+                    usageSource: 'provider' as const,
+                  }
+                : undefined;
             yield {
               event: 'error',
               data: {
@@ -307,13 +312,14 @@ export class GroqProviderAdapter implements IProviderAdapter {
           }
 
           if (chunk.usage) {
-            usageSeen = true;
-            promptTokens = chunk.usage.prompt_tokens ?? promptTokens;
-            completionTokens = chunk.usage.completion_tokens ?? completionTokens;
-            totalTokens = chunk.usage.total_tokens ?? totalTokens;
+            promptTokens = tokenCount(chunk.usage.prompt_tokens) ?? promptTokens;
+            completionTokens = tokenCount(chunk.usage.completion_tokens) ?? completionTokens;
+            totalTokens = tokenCount(chunk.usage.total_tokens) ?? totalTokens;
             reasoningTokens =
-              chunk.usage.completion_tokens_details?.reasoning_tokens ?? reasoningTokens;
-            cachedTokens = chunk.usage.prompt_tokens_details?.cached_tokens ?? cachedTokens;
+              tokenCount(chunk.usage.completion_tokens_details?.reasoning_tokens) ??
+              reasoningTokens;
+            cachedTokens =
+              tokenCount(chunk.usage.prompt_tokens_details?.cached_tokens) ?? cachedTokens;
           }
         }
       }
@@ -323,12 +329,17 @@ export class GroqProviderAdapter implements IProviderAdapter {
         data: {
           finishReason,
           usage: {
-            promptTokens,
-            completionTokens,
-            totalTokens: totalTokens ?? promptTokens + completionTokens,
+            promptTokens: promptTokens ?? 0,
+            completionTokens: completionTokens ?? 0,
+            totalTokens: totalTokens ?? 0,
             reasoningTokens,
             cachedTokens,
-            usageSource: usageSeen ? ('provider' as const) : ('unknown' as const),
+            usageSource:
+              promptTokens !== undefined &&
+              completionTokens !== undefined &&
+              totalTokens !== undefined
+                ? ('provider' as const)
+                : ('unknown' as const),
           },
         },
       };
@@ -367,12 +378,19 @@ export class GroqProviderAdapter implements IProviderAdapter {
     const parameters = request.payload.parameters;
     const maxTokens = parameters?.maxTokens ?? request.payload.limits.maxOutputTokens ?? 4096;
 
+    const model = request.target.upstreamModelId;
+    const isQwen38 = model === 'qwen/qwen3.8-27b';
+
     return {
-      model: request.target.upstreamModelId,
+      model,
       messages,
       ...(parameters?.temperature !== undefined ? { temperature: parameters.temperature } : {}),
       ...(parameters?.topP !== undefined ? { top_p: parameters.topP } : {}),
-      ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+      // Qwen can return raw reasoning in content. Request a separate field
+      // so the dispatch layer can apply the existing reasoning privacy policy.
+      ...(isQwen38
+        ? { max_completion_tokens: maxTokens, reasoning_format: 'parsed' as const }
+        : { max_tokens: maxTokens }),
       ...(parameters?.stopSequences ? { stop: [...parameters.stopSequences] } : {}),
       ...(parameters?.seed !== undefined ? { seed: parameters.seed } : {}),
       ...(parameters?.presencePenalty !== undefined

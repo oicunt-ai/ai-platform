@@ -54,6 +54,8 @@ export interface ModelGatewayConfig {
   readonly circuitBreaker: CircuitBreakerOptions;
   readonly retryPolicy: RetryPolicyOptions;
   readonly groq?: GroqProviderConfig | undefined;
+  readonly geminiApiKey?: string | undefined;
+  readonly nvidiaApiKey?: string | undefined;
   readonly internalToken?: string | undefined;
   readonly rabbitmqUrl?: string | undefined;
   readonly usageExchange: string;
@@ -335,6 +337,8 @@ export function loadModelGatewayConfig(
     },
     maxBodySizeBytes: overrides?.maxBodySizeBytes ?? 1048576,
     defaultTimeoutMs: overrides?.defaultTimeoutMs ?? 120000,
+    nvidiaApiKey: overrides?.nvidiaApiKey ?? process.env['NVIDIA_API_KEY'],
+    geminiApiKey: overrides?.geminiApiKey ?? process.env['GEMINI_API_KEY'],
     groq: {
       apiKey: overrides?.groq?.apiKey ?? process.env['GROQ_API_KEY'],
       baseUrl:

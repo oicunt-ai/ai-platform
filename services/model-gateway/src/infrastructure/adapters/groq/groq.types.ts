@@ -36,6 +36,7 @@ export interface GroqChatCompletionsRequest {
   readonly stream?: boolean | undefined;
   readonly stream_options?: { readonly include_usage: boolean } | undefined;
   readonly reasoning_effort?: string | undefined;
+  readonly reasoning_format?: 'parsed' | undefined;
   readonly seed?: number | undefined;
   readonly presence_penalty?: number | undefined;
   readonly frequency_penalty?: number | undefined;
